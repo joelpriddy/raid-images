@@ -1,0 +1,28 @@
+# Pinned downloads for the RAID images and their workflows: <name> <arch> <sha256> <url>.
+# arch is amd64 or arm64 (Containerfile TARGETARCH and the runner). scripts/fetch-tool.sh downloads one, checks its
+# SHA-256 and refuses on a mismatch. The digests are the ones GitHub publishes for each release asset. A version bump
+# is a reviewed pull request that changes the URL and the digest together.
+#
+# In the images (raid-toolchain).
+pwsh       amd64 8c0150127a24e1d2058b725d205fde9c64217934f9ff7bb1b5e14ccc68a2d798 https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/powershell-7.6.11-linux-x64.tar.gz
+pwsh       arm64 92e565d57588b625d3f086b94101bc5b1250cc22d07f50b02b1f7313fee7ebb0 https://github.com/PowerShell/PowerShell/releases/download/v7.6.11/powershell-7.6.11-linux-arm64.tar.gz
+uv         amd64 0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz
+uv         arm64 9c7ffc5ef480251577f6388ef1c09b5d717a61df5b23bdbd03ebf63ee9102767 https://github.com/astral-sh/uv/releases/download/0.13.15/uv-aarch64-unknown-linux-gnu.tar.gz
+gh         amd64 3ff57ee1d323cf8ccb836f8fa4e59b9490aec0ebf596478e90f2ddd796bbb270 https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_amd64.tar.gz
+gh         arm64 2aa49071b5cc4665ae6f3af7d513f874fa9a648daf0aa4107f0630444ffbca1f https://github.com/cli/cli/releases/download/v2.107.0/gh_2.107.0_linux_arm64.tar.gz
+# In the images (raid-ci, test-only).
+shellcheck amd64 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754 https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
+shellcheck arm64 ce1d8583a588c1065afc6808ee2d80746d463228323281e625300b3c5df35491 https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.aarch64.tar.xz
+# In the workflows only (never in an image).
+cosign     amd64 318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6 https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-amd64
+cosign     arm64 bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334 https://github.com/sigstore/cosign/releases/download/v3.1.6/cosign-linux-arm64
+syft       amd64 ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_amd64.tar.gz
+syft       arm64 8efe605309c98798e1ee0cffdcf8c05ca26819b4cd44c0b03650f1e963e9bdb6 https://github.com/anchore/syft/releases/download/v1.57.2/syft_1.57.2_linux_arm64.tar.gz
+trivy      amd64 c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+trivy      arm64 fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-ARM64.tar.gz
+gitleaks   amd64 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+gitleaks   arm64 e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_arm64.tar.gz
+actionlint amd64 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+actionlint arm64 325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_arm64.tar.gz
+hadolint   amd64 a61d39d96e6567f80066a978f37374116392ebae7024f1e09130eb1c96402244 https://github.com/hadolint/hadolint/releases/download/v2.16.1/hadolint-linux-x86_64
+hadolint   arm64 1456de767eff1cdd566a4a2f73d600f98d9f7af7e010212de98b40a02e02802e https://github.com/hadolint/hadolint/releases/download/v2.16.1/hadolint-linux-arm64

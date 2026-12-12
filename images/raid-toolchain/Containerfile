@@ -1,0 +1,91 @@
+# raid-toolchain: the public RAID toolchain image (Planning/Containerized-Harness-Plan.md AD3 in the RAID workspace).
+# Ubuntu 24.04 pinned by index digest; apt packages from one dated Ubuntu snapshot (snapshot.ubuntu.com), so every
+# package version, dependencies included, is fixed by APT_SNAPSHOT; pwsh 7, uv and gh from GitHub release assets
+# checked against pins/tools.txt. A non-root user raid (uid 1000). No RAID code, no Claude Code binary and no
+# `powershell` shim: the harness wheel and Claude Code install into the home volume at first start (AD3, AD7).
+# Build context: the repository root (.containerignore admits only the files the builds read). pins/tools.txt and
+# scripts/fetch-tool.sh are bind-mounted into the one RUN that uses them, so no build file lands in a layer. The weekly
+# base bump changes the FROM digest and APT_SNAPSHOT together (scripts/bump_base.py).
+FROM docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+
+ARG TARGETARCH
+ARG APT_SNAPSHOT=20261211T000000Z
+
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    UV_PYTHON_DOWNLOADS=never \
+    POWERSHELL_TELEMETRY_OPTOUT=1 \
+    POWERSHELL_UPDATECHECK=Off \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    GH_NO_UPDATE_NOTIFIER=1 \
+    GH_PROMPT_DISABLED=1
+
+# ca-certificates (and openssl and libssl3t64, which it pulls in) come from the live archive first only because the
+# snapshot service is HTTPS. All three are then named in the snapshot install with --allow-downgrades, so they end at
+# the snapshot's version like everything else; the check after it fails the build if any installed package still has a
+# version the snapshot does not hold. apt finds the snapshot server for a source by its host when no Release file is
+# cached (the lists are emptied first): it knows archive.ubuntu.com and security.ubuntu.com, but not ports.ubuntu.com
+# (arm64), and silently uses the live archive for a source it cannot map. snapshot.ubuntu.com/ubuntu also serves the
+# ports architectures, so 50raid-snapshot maps ports.ubuntu.com to it (the file stays, for raid-ci's apt step). apt
+# still fetches the live lists of a source it maps (they are shadowed, never install candidates), so the check after
+# the update fails the build unless every live InRelease has its snapshot counterpart. The final check uses `apt list` (DL3027) because only it marks an installed version
+# that no configured source holds ([installed,local]); apt-get and apt-cache have no such listing.
+# hadolint ignore=DL3008,DL3009,DL3027
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && echo 'Acquire::Snapshots::URI::Host::ports.ubuntu.com "https://snapshot.ubuntu.com/ubuntu/@SNAPSHOTID@/";' \
+      > /etc/apt/apt.conf.d/50raid-snapshot \
+ && apt-get update --snapshot "${APT_SNAPSHOT}" \
+ && for f in /var/lib/apt/lists/*_InRelease; do \
+      case "$f" in */snapshot.ubuntu.com_ubuntu_"${APT_SNAPSHOT}"_dists_*) continue ;; esac; \
+      [ -e "/var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_${APT_SNAPSHOT}_dists_${f##*_dists_}" ] \
+        || { echo "apt source ${f##*/} has no snapshot ${APT_SNAPSHOT} counterpart"; exit 1; }; \
+    done \
+ && apt-get install -y --no-install-recommends --allow-downgrades --snapshot "${APT_SNAPSHOT}" \
+      ca-certificates openssl libssl3t64 \
+      curl git less libicu74 openssh-client python3.12 python3.12-venv python3-pip-whl tzdata xz-utils \
+ && apt-get upgrade -y --snapshot "${APT_SNAPSHOT}" \
+ && installed=$(apt list --installed -o APT::Snapshot="${APT_SNAPSHOT}" 2>/dev/null) \
+ && stray=$(printf '%s\n' "$installed" | grep -F '[installed,local]' || true) \
+ && if [ -n "$stray" ]; then echo "Installed packages not in snapshot ${APT_SNAPSHOT}:"; echo "$stray"; exit 1; fi \
+ && rm -rf /var/lib/apt/lists/* \
+ && ln -s /usr/bin/python3.12 /usr/local/bin/python
+
+# SC2016: the single quotes are intended; $PSVersionTable is PowerShell, expanded by pwsh, not by the shell.
+# hadolint ignore=SC2016
+RUN --mount=type=bind,source=pins/tools.txt,target=/tmp/raid-build/tools.txt \
+    --mount=type=bind,source=scripts/fetch-tool.sh,target=/tmp/raid-build/fetch-tool.sh \
+    fetch=/tmp/raid-build/fetch-tool.sh pins=/tmp/raid-build/tools.txt tmp=$(mktemp -d) \
+ && untar() { tar --no-same-owner --no-same-permissions "$@"; } \
+ && sh "$fetch" pwsh "${TARGETARCH}" "$tmp/pwsh.tar.gz" "$pins" \
+ && mkdir -p /opt/microsoft/powershell/7 \
+ && untar -xzf "$tmp/pwsh.tar.gz" -C /opt/microsoft/powershell/7 \
+ && chmod 0755 /opt/microsoft/powershell/7/pwsh \
+ && ln -s /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh \
+ && sh "$fetch" uv "${TARGETARCH}" "$tmp/uv.tar.gz" "$pins" \
+ && untar -xzf "$tmp/uv.tar.gz" -C "$tmp" \
+ && install -m 0755 "$tmp"/uv-*/uv "$tmp"/uv-*/uvx /usr/local/bin/ \
+ && sh "$fetch" gh "${TARGETARCH}" "$tmp/gh.tar.gz" "$pins" \
+ && untar -xzf "$tmp/gh.tar.gz" -C "$tmp" \
+ && install -m 0755 "$tmp"/gh_*/bin/gh /usr/local/bin/gh \
+ && rm -rf "$tmp" \
+ && pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' \
+ && uv --version && gh --version && git --version && python --version
+
+# Ubuntu's image ships a user 'ubuntu' with uid 1000; RAID's user takes that uid (keep-id maps the boundary user to it).
+RUN userdel --remove ubuntu \
+ && useradd --uid 1000 --user-group --create-home --shell /bin/bash raid \
+ && passwd --lock raid >/dev/null \
+ && find / -xdev -perm /6000 -type f -exec chmod ug-s {} +
+
+LABEL org.opencontainers.image.title="raid-toolchain" \
+      org.opencontainers.image.description="RAID toolchain: Ubuntu 24.04, pwsh 7, Python 3.12, uv, git, gh, OpenSSH client. No RAID code." \
+      org.opencontainers.image.source="https://github.com/joelpriddy/raid-images" \
+      org.opencontainers.image.licenses="MIT"
+
+USER 1000:1000
+WORKDIR /home/raid
+CMD ["/bin/bash"]

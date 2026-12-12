@@ -1,0 +1,45 @@
+# raid-ci: the CI worker image (Planning/Containerized-Harness-Plan.md AD3, AD11 in the RAID workspace): raid-toolchain
+# plus test-only tools, each checked against pins/tools.txt. No Claude Code. The workflow passes TOOLCHAIN_REF, the
+# raid-toolchain image it built in the same run for the same platform; it is never pulled by tag.
+# Runtime note: run read-only (R5), HOME (/home/raid) is not writable unless the C4a profile mounts a volume or tmpfs
+# there; tools that write caches under HOME need that mount.
+ARG TOOLCHAIN_REF
+# hadolint ignore=DL3006
+FROM ${TOOLCHAIN_REF}
+
+ARG TARGETARCH
+ARG APT_SNAPSHOT=20261211T000000Z
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+USER root
+
+# Every apt source must have its snapshot counterpart (raid-toolchain's 50raid-snapshot maps ports.ubuntu.com for
+# arm64); apt fetches the live lists too, but shadowed, so they are never install candidates.
+# DL3008: versions are pinned by the snapshot (APT_SNAPSHOT), not per package. DL3009: the lists are removed at the end.
+# hadolint ignore=DL3008,DL3009
+RUN apt-get update --snapshot "${APT_SNAPSHOT}" \
+ && for f in /var/lib/apt/lists/*_InRelease; do \
+      case "$f" in */snapshot.ubuntu.com_ubuntu_"${APT_SNAPSHOT}"_dists_*) continue ;; esac; \
+      [ -e "/var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_${APT_SNAPSHOT}_dists_${f##*_dists_}" ] \
+        || { echo "apt source ${f##*/} has no snapshot ${APT_SNAPSHOT} counterpart"; exit 1; }; \
+    done \
+ && apt-get install -y --no-install-recommends --snapshot "${APT_SNAPSHOT}" jq unzip zip file \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN --mount=type=bind,source=pins/tools.txt,target=/tmp/raid-build/tools.txt \
+    --mount=type=bind,source=scripts/fetch-tool.sh,target=/tmp/raid-build/fetch-tool.sh \
+    tmp=$(mktemp -d) \
+ && sh /tmp/raid-build/fetch-tool.sh shellcheck "${TARGETARCH}" "$tmp/shellcheck.tar.xz" /tmp/raid-build/tools.txt \
+ && tar --no-same-owner --no-same-permissions -xJf "$tmp/shellcheck.tar.xz" -C "$tmp" \
+ && install -m 0755 "$tmp"/shellcheck-*/shellcheck /usr/local/bin/shellcheck \
+ && rm -rf "$tmp" \
+ && shellcheck --version \
+ && find / -xdev -perm /6000 -type f -exec chmod ug-s {} +
+
+LABEL org.opencontainers.image.title="raid-ci" \
+      org.opencontainers.image.description="RAID CI worker: raid-toolchain plus ShellCheck, jq, zip and unzip. No Claude Code." \
+      org.opencontainers.image.source="https://github.com/joelpriddy/raid-images" \
+      org.opencontainers.image.licenses="MIT"
+
+USER 1000:1000
+WORKDIR /home/raid
+CMD ["/bin/bash"]

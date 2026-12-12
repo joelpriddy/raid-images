@@ -1,0 +1,8 @@
+# Changes to the workflows, the repository rules, the build inputs and the pins need the owner's review (README,
+# Repository settings: "Require review from Code Owners").
+* @joelpriddy
+/.github/ @joelpriddy
+/tests/ @joelpriddy
+/pins/ @joelpriddy
+/scripts/ @joelpriddy
+/images/ @joelpriddy

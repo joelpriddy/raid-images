@@ -1,0 +1,6 @@
+# Build context for every image (buildah reads .containerignore): only the files a build reads.
+*
+!pins/tools.txt
+!scripts/fetch-tool.sh
+!images/raid-control/managed-settings.json
+!images/raid-control/vscode-machine-settings.json

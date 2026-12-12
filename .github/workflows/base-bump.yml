@@ -1,0 +1,69 @@
+# Weekly base bump (Planning/Containerized-Harness-Plan.md AD3, Q27): moves the Ubuntu 24.04 base to its current index
+# digest and the apt snapshot to today, on a branch, and opens a pull request. Nothing is merged or published here: a
+# person reviews and merges the pull request, the build workflow publishes on main, and RAID takes the new digests only
+# through a repin pull request in the harness and a promotion.
+# A pull request opened with GITHUB_TOKEN does not start other workflows, so the reviewer starts the build check on the
+# branch with "Run workflow" (workflow_dispatch) or by closing and reopening the pull request. Closing and reopening
+# starts every pull_request workflow (build and secrets-scan), which the required checks need; Run workflow starts only
+# the one chosen, so run both build and secrets-scan that way.
+# Needs the repository setting "Allow GitHub Actions to create and approve pull requests" (create only; RAID never
+# lets a workflow approve). Actions are pinned by commit SHA.
+name: base-bump
+
+on:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: base-bump
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Bump the base digest and the apt snapshot
+        id: bump
+        run: |
+          set -euo pipefail
+          result=$(python3 scripts/bump_base.py)
+          echo "$result"
+          read -r state digest snapshot <<< "$result"
+          {
+            echo "state=$state"
+            echo "digest=$digest"
+            echo "snapshot=$snapshot"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Open a pull request
+        if: steps.bump.outputs.state == 'changed'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.bump.outputs.digest }}
+          SNAPSHOT: ${{ steps.bump.outputs.snapshot }}
+        run: |
+          set -euo pipefail
+          branch="bump/base-${SNAPSHOT%%T*}"
+          if git ls-remote --exit-code --heads origin "$branch" > /dev/null; then
+            echo "Branch $branch exists already; nothing to do."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git commit -am "Bump base to ubuntu:24.04@$DIGEST and apt snapshot $SNAPSHOT"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "Weekly base bump: ubuntu 24.04 and apt snapshot $SNAPSHOT" \
+            --body "Automated weekly base bump (Q27). Base: \`docker.io/library/ubuntu:24.04@$DIGEST\`. Apt snapshot: \`$SNAPSHOT\`. Close and reopen this pull request to start the build and secrets-scan checks (or Run workflow for each on this branch), review the Trivy results, then merge. RAID takes the new image digests only through a repin pull request and a promotion."

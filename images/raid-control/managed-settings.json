@@ -1,0 +1,35 @@
+{
+  "permissions": {
+    "defaultMode": "default",
+    "disableBypassPermissionsMode": "disable",
+    "disableAutoMode": "disable",
+    "ask": [
+      "Edit(//workspace/harness/**)",
+      "Write(//workspace/harness/**)",
+      "Edit(//workspace/.claude/**)",
+      "Write(//workspace/.claude/**)"
+    ],
+    "deny": [
+      "Read(//run/secrets/**)",
+      "Edit(//run/secrets/**)",
+      "Write(//run/secrets/**)",
+      "Read(//home/raid/.claude/.credentials.json)",
+      "Edit(//home/raid/.claude/.credentials.json)",
+      "Write(//home/raid/.claude/.credentials.json)",
+      "Read(//home/raid/.config/gh/hosts.yml)",
+      "Edit(//home/raid/.config/gh/hosts.yml)",
+      "Write(//home/raid/.config/gh/hosts.yml)",
+      "Read(//home/raid/.git-credentials)",
+      "Edit(//home/raid/.git-credentials)",
+      "Write(//home/raid/.git-credentials)",
+      "Read(//home/raid/.ssh/**)",
+      "Edit(//home/raid/.ssh/**)",
+      "Write(//home/raid/.ssh/**)",
+      "Edit(//home/raid/.vscode-server/data/Machine/settings.json)",
+      "Write(//home/raid/.vscode-server/data/Machine/settings.json)"
+    ]
+  },
+  "env": {
+    "DISABLE_AUTOUPDATER": "1"
+  }
+}
