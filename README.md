@@ -7,7 +7,7 @@ images by digest (`harness/src/raid/data/container/images.json` in the RAID harn
 | Image | What it holds | Used for |
 |---|---|---|
 | `ghcr.io/joelpriddy/raid-toolchain` | Ubuntu 24.04, PowerShell 7, Python 3.12, uv, git, gh, OpenSSH client; user `raid` (uid 1000) | The base of the other two |
-| `ghcr.io/joelpriddy/raid-control` | raid-toolchain plus Claude Code managed settings (`/etc/claude-code/managed-settings.json`, root-owned, 0444) and the VS Code Dev Containers machine settings with credential forwarding off (root-owned, 0444, in a root-owned `Machine/` folder; WSL service forwarding is a host setting: `dev.containers.forwardWSLServices: false` in the Windows user's VS Code settings) | The long-lived `raid-control` agent container |
+| `ghcr.io/joelpriddy/raid-control` | raid-toolchain plus Claude Code managed settings (`/etc/claude-code/managed-settings.json`, root-owned, 0444) and the VS Code Dev Containers machine settings with credential forwarding off (root-owned, 0444, in a root-owned `Machine/` folder, with `/home/raid`, `.vscode-server/` and `data/` `root:raid` and sticky so `raid` cannot move them aside; RAID checks the chain on every attach; WSL service forwarding is a host setting: `dev.containers.forwardWSLServices: false` in the Windows user's VS Code settings) | The long-lived `raid-control` agent container |
 | `ghcr.io/joelpriddy/raid-ci` | raid-toolchain plus ShellCheck, jq, zip and unzip | CI worker containers |
 
 Every image is built for `linux/amd64` and `linux/arm64` and published as one multi-arch index.

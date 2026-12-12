@@ -7,11 +7,15 @@
 # - /home/raid/.vscode-server/data/Machine/settings.json: the Dev Containers machine-scoped settings with credential
 #   forwarding off (F19). WSL service forwarding (F23) is a host setting (the Windows user's VS Code settings), not
 #   this file. Podman copies image content into an empty named volume on its first mount, keeping owner and mode, so the
-#   raid-home volume starts with this file before any attach. The file and its Machine/ folder are root-owned (0444 and
-#   0755), and data/ is root:raid with the sticky bit (1775): raid (and the VS Code server running as raid) can create
-#   its own entries there but cannot rename or delete Machine/, so neither a file tool nor a Bash command running as
-#   raid can rewrite the settings Dev Containers reads on each attach. S1 re-tests this: Dev Containers writes a
-#   Copilot block into this file (F22); if it must stay writable, the fallback is a check on every attach.
+#   raid-home volume starts with this file before any attach (only when the volume is empty: an existing volume keeps
+#   its old content and ownership). Renaming a directory needs write permission on its parent only, so every directory
+#   from /home/raid down is protected: /home/raid, .vscode-server/ and data/ are root:raid with the sticky bit (1775),
+#   Machine/ is root:root 0755 and settings.json root:root 0444. raid (and the VS Code server running as raid) can
+#   create and remove its own entries but cannot rename, remove or replace the root-owned ones, so moving data/ or
+#   .vscode-server/ aside, or a symbolic link in their place, fails. This makes the attack harder; the control is the
+#   per-attach check (owner, mode, realpath with no symbolic link in the chain, the three keys; raid control check,
+#   C4b/C5). S1 re-tests both, the rename attack included: Dev Containers writes a Copilot block into this file (F22),
+#   and if a part of the chain must stay writable by raid the per-attach check alone is the control.
 # The workflow passes TOOLCHAIN_REF, the raid-toolchain image it built in the same run for the same platform.
 ARG TOOLCHAIN_REF
 # hadolint ignore=DL3006
@@ -21,10 +25,8 @@ USER root
 COPY --chown=0:0 --chmod=0444 images/raid-control/managed-settings.json /etc/claude-code/managed-settings.json
 COPY --chown=0:0 --chmod=0444 images/raid-control/vscode-machine-settings.json /home/raid/.vscode-server/data/Machine/settings.json
 RUN chmod 0755 /etc/claude-code \
- && chown 1000:1000 /home/raid/.vscode-server \
- && chmod 0755 /home/raid/.vscode-server \
- && chown 0:1000 /home/raid/.vscode-server/data \
- && chmod 1775 /home/raid/.vscode-server/data \
+ && chown 0:1000 /home/raid /home/raid/.vscode-server /home/raid/.vscode-server/data \
+ && chmod 1775 /home/raid /home/raid/.vscode-server /home/raid/.vscode-server/data \
  && chown 0:0 /home/raid/.vscode-server/data/Machine \
  && chmod 0755 /home/raid/.vscode-server/data/Machine \
  && install -d -o 1000 -g 1000 -m 0700 /home/raid/.claude /home/raid/.ssh

@@ -165,7 +165,9 @@ class Containerfiles(unittest.TestCase):
 
     def test_archives_unpack_without_their_owners_or_modes(self):
         for p in CONTAINERFILES:
-            for args in re.findall(r"\btar\b([^\n]*)", read(p)):
+            # Join backslash continuations so flags on the next line count.
+            joined = re.sub(r"\\\n\s*", " ", read(p))
+            for args in re.findall(r"\btar\b([^\n]*)", joined):
                 extracts = re.search(r"(?:^|\s)(?:-?[A-Za-z]*x[A-Za-z]*|--extract|--get)(?:\s|$)", args)
                 if extracts and not ("--no-same-owner" in args and "--no-same-permissions" in args):
                     self.fail(f"{p.parent.name}: tar extracts with the archive's owners or modes: tar{args}")
@@ -266,8 +268,14 @@ class Settings(unittest.TestCase):
         self.assertIn("COPY --chown=0:0 --chmod=0444 images/raid-control/vscode-machine-settings.json "
                       "/home/raid/.vscode-server/data/Machine/settings.json", text)
         self.assertIn("chown 0:0 /home/raid/.vscode-server/data/Machine", text)
-        self.assertIn("chmod 1775 /home/raid/.vscode-server/data", text)
-        self.assertNotIn("chown -R 1000:1000 /home/raid/.vscode-server", text)
+        self.assertIn("chmod 0755 /home/raid/.vscode-server/data/Machine", text)
+        # Renaming needs write permission on the parent only: every directory from /home/raid down to Machine/ is
+        # root:raid with the sticky bit, so raid cannot move any of them aside (review round 3).
+        chain = "/home/raid /home/raid/.vscode-server /home/raid/.vscode-server/data"
+        self.assertIn(f"chown 0:1000 {chain}", text)
+        self.assertIn(f"chmod 1775 {chain}", text)
+        self.assertNotRegex(text, r"chown (-R )?1000:1000 /home/raid(/\.vscode-server)?\b(?!/\.)")
+        self.assertNotIn("chown -R", text)
 
 
 class Scripts(unittest.TestCase):
