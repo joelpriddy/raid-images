@@ -1,0 +1,33 @@
+# raid-control: the long-lived agent container (Planning/Containerized-Harness-Plan.md AD6, R5 in the RAID workspace):
+# raid-toolchain plus the files that must exist before the first VS Code attach or Claude Code start.
+# - /etc/claude-code/managed-settings.json: root-owned, mode 0444, on the read-only root (S4-F1, S4-F3). This file is
+#   the baseline; PR C5 generates the full rule set from RaidGate and replaces it here through a pull request.
+# - /home/raid/.vscode-server/data/Machine/settings.json: the Dev Containers machine-scoped settings with credential
+#   forwarding off (F19) and no WSL service forwarding (F23). Podman copies image content into an empty named volume
+#   on its first mount, so the raid-home volume starts with this file before any attach.
+# The workflow passes TOOLCHAIN_REF, the raid-toolchain image it built in the same run for the same platform.
+ARG TOOLCHAIN_REF
+# hadolint ignore=DL3006
+FROM ${TOOLCHAIN_REF}
+
+USER root
+COPY --chown=0:0 --chmod=0444 images/raid-control/managed-settings.json /etc/claude-code/managed-settings.json
+COPY --chown=1000:1000 --chmod=0644 images/raid-control/vscode-machine-settings.json /home/raid/.vscode-server/data/Machine/settings.json
+RUN chmod 0755 /etc/claude-code \
+ && chown -R 1000:1000 /home/raid/.vscode-server \
+ && install -d -o 1000 -g 1000 -m 0700 /home/raid/.claude /home/raid/.ssh
+
+# RAID_CONTAINER tells raid it runs in container mode; the Quadlet unit sets RAID_STATE_DIR (R6) and the runtime flags
+# (read-only root, tmpfs /tmp, --init, cap-drop=ALL, no-new-privileges; R5).
+ENV RAID_CONTAINER=1 \
+    DISABLE_AUTOUPDATER=1
+
+LABEL org.opencontainers.image.title="raid-control" \
+      org.opencontainers.image.description="RAID control container: raid-toolchain plus Claude Code managed settings and VS Code machine settings. No RAID code, no Claude Code binary." \
+      org.opencontainers.image.source="https://github.com/joelpriddy/raid-images" \
+      org.opencontainers.image.licenses="MIT"
+
+USER 1000:1000
+WORKDIR /home/raid
+STOPSIGNAL SIGTERM
+ENTRYPOINT ["/usr/bin/sleep", "infinity"]

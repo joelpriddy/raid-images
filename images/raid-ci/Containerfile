@@ -1,0 +1,35 @@
+# raid-ci: the CI worker image (Planning/Containerized-Harness-Plan.md AD3, AD11 in the RAID workspace): raid-toolchain
+# plus test-only tools, each checked against pins/tools.txt. No Claude Code. The workflow passes TOOLCHAIN_REF, the
+# raid-toolchain image it built in the same run for the same platform; it is never pulled by tag.
+ARG TOOLCHAIN_REF
+# hadolint ignore=DL3006
+FROM ${TOOLCHAIN_REF}
+
+ARG TARGETARCH
+ARG APT_SNAPSHOT=20261211T000000Z
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+USER root
+
+# hadolint ignore=DL3008,DL3009
+RUN apt-get update --snapshot "${APT_SNAPSHOT}" \
+ && apt-get install -y --no-install-recommends --snapshot "${APT_SNAPSHOT}" jq unzip zip file \
+ && rm -rf /var/lib/apt/lists/*
+
+COPY pins/tools.txt /opt/raid-build/pins/tools.txt
+COPY scripts/fetch-tool.sh /opt/raid-build/fetch-tool.sh
+RUN tmp=$(mktemp -d) \
+ && sh /opt/raid-build/fetch-tool.sh shellcheck "${TARGETARCH}" "$tmp/shellcheck.tar.xz" /opt/raid-build/pins/tools.txt \
+ && tar -xJf "$tmp/shellcheck.tar.xz" -C "$tmp" \
+ && install -m 0755 "$tmp"/shellcheck-*/shellcheck /usr/local/bin/shellcheck \
+ && rm -rf "$tmp" /opt/raid-build \
+ && shellcheck --version \
+ && find / -xdev -perm /6000 -type f -exec chmod ug-s {} +
+
+LABEL org.opencontainers.image.title="raid-ci" \
+      org.opencontainers.image.description="RAID CI worker: raid-toolchain plus ShellCheck, jq, zip and unzip. No Claude Code." \
+      org.opencontainers.image.source="https://github.com/joelpriddy/raid-images" \
+      org.opencontainers.image.licenses="MIT"
+
+USER 1000:1000
+WORKDIR /home/raid
+CMD ["/bin/bash"]

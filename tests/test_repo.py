@@ -1,0 +1,211 @@
+"""Repository rules for the RAID images (Planning/Containerized-Harness-Plan.md AD3 in the RAID workspace).
+
+Static checks only, standard library only (no YAML parser): they read the workflow and Containerfile text. actionlint
+and hadolint run beside them in the build workflow's lint job. Run: python3 -m unittest discover -s tests -v
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import re
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+CONTAINERFILES = sorted((ROOT / "images").glob("*/Containerfile"))
+PINS = ROOT / "pins" / "tools.txt"
+sys.path.insert(0, str(ROOT / "scripts"))
+
+
+def read(p: Path) -> str:
+    return p.read_text(encoding="utf-8")
+
+
+def jobs(text: str) -> dict[str, str]:
+    """Each job's text, by name (two-space indented keys under 'jobs:')."""
+    body = text.split("\njobs:\n", 1)[1]
+    parts = re.split(r"^  ([A-Za-z0-9_-]+):\n", body, flags=re.M)
+    return {parts[i]: parts[i + 1] for i in range(1, len(parts), 2)}
+
+
+def pins() -> list[tuple[str, str, str, str]]:
+    rows = []
+    for line in read(PINS).splitlines():
+        if line.strip() and not line.lstrip().startswith("#"):
+            rows.append(tuple(line.split()))
+    return rows
+
+
+class Workflows(unittest.TestCase):
+    def test_there_are_the_three_workflows(self):
+        self.assertEqual({p.name for p in WORKFLOWS}, {"build.yml", "base-bump.yml", "secrets-scan.yml"})
+
+    def test_actions_are_pinned_by_commit_sha(self):
+        for p in WORKFLOWS:
+            for m in re.finditer(r"uses:\s*(\S+)(.*)", read(p)):
+                self.assertRegex(m.group(1), r"^[\w.-]+/[\w.-]+@[0-9a-f]{40}$", f"{p.name}: {m.group(1)}")
+                self.assertRegex(m.group(2), r"#\s*v\d", f"{p.name}: {m.group(1)} needs its version comment")
+
+    def test_no_pull_request_target_and_read_only_by_default(self):
+        for p in WORKFLOWS:
+            text = read(p)
+            self.assertNotIn("pull_request_target", text, p.name)
+            self.assertNotIn("workflow_run", text, p.name)
+            self.assertIn("\npermissions:\n  contents: read\n", text, f"{p.name}: top-level permissions")
+            for name, job in jobs(text).items():
+                self.assertIn("    permissions:\n", job, f"{p.name}/{name}: every job states its permissions")
+
+    def test_signing_rights_only_in_the_publish_job_on_main(self):
+        for p in WORKFLOWS:
+            for name, job in jobs(read(p)).items():
+                writes = {w for w in ("id-token: write", "packages: write") if w in job}
+                if p.name == "build.yml" and name == "publish":
+                    self.assertEqual(writes, {"id-token: write", "packages: write"})
+                    self.assertIn("github.event_name != 'pull_request' && github.ref == 'refs/heads/main'", job)
+                    self.assertIn("cosign sign --yes --recursive", job)
+                    self.assertIn("--type spdxjson", job)
+                    self.assertIn("--type slsaprovenance1", job)
+                else:
+                    self.assertEqual(writes, set(), f"{p.name}/{name}")
+        bump = jobs(read(ROOT / ".github/workflows/base-bump.yml"))["bump"]
+        self.assertIn("contents: write", bump)
+        self.assertIn("if: github.ref == 'refs/heads/main'", bump)
+
+    def test_the_signer_identity_is_this_workflow_on_main(self):
+        text = read(ROOT / ".github/workflows/build.yml")
+        self.assertIn('identity="$SERVER/$REPOSITORY/.github/workflows/build.yml@refs/heads/main"', text)
+        self.assertNotIn("certificate-identity-regexp", text)
+
+    def test_both_platforms_build_natively_and_trivy_gates(self):
+        build = jobs(read(ROOT / ".github/workflows/build.yml"))["build"]
+        self.assertIn("runner: ubuntu-24.04-arm", build)
+        self.assertIn("--severity HIGH,CRITICAL --ignore-unfixed --exit-code 1", build)
+        self.assertIn("contents: read", build)
+        self.assertNotIn("qemu", build.lower())
+
+    def test_gitleaks_scans_the_full_history(self):
+        text = read(ROOT / ".github/workflows/secrets-scan.yml")
+        self.assertIn("fetch-depth: 0", text)
+        self.assertIn('--log-opts="--all"', text)
+
+    def test_no_docker(self):
+        # Rootless buildah and Podman only: no Docker CLI, daemon, socket or compose file (plan non-goals).
+        for p in [*WORKFLOWS, *CONTAINERFILES]:
+            self.assertIsNone(re.search(r"\bdocker (build|run|push|login)|docker\.sock|docker/", read(p)), p.name)
+        self.assertEqual(list(ROOT.rglob("*compose*.y*ml")), [])
+
+
+class Containerfiles(unittest.TestCase):
+    def test_bases_are_pinned_by_digest_or_the_toolchain_built_in_the_same_run(self):
+        for p in CONTAINERFILES:
+            froms = re.findall(r"^FROM (\S+)", read(p), flags=re.M)
+            self.assertEqual(len(froms), 1, p)
+            if p.parent.name == "raid-toolchain":
+                self.assertRegex(froms[0], r"^docker\.io/library/ubuntu:24\.04@sha256:[0-9a-f]{64}$")
+            else:
+                self.assertEqual(froms[0], "${TOOLCHAIN_REF}", p)
+
+    def test_non_root_last_and_no_remote_add(self):
+        for p in CONTAINERFILES:
+            text = read(p)
+            users = re.findall(r"^USER (\S+)", text, flags=re.M)
+            self.assertEqual(users[-1], "1000:1000", p)
+            self.assertIsNone(re.search(r"^ADD ", text, flags=re.M), p)
+            self.assertIsNone(re.search(r"curl[^\n]*\|\s*(ba)?sh", text), p)
+            # No `powershell` shim (AD7): only pwsh is installed.
+            self.assertIsNone(re.search(r"/bin/powershell\b|ln -s \S+ \S*/powershell\b", text), p)
+
+    def test_one_apt_snapshot_everywhere(self):
+        snaps = {m for p in CONTAINERFILES for m in re.findall(r"^ARG APT_SNAPSHOT=(\S+)$", read(p), flags=re.M)}
+        self.assertEqual(len(snaps), 1)
+        self.assertRegex(snaps.pop(), r"^\d{8}T\d{6}Z$")
+
+    def test_the_toolchain_user_is_uid_1000_named_raid(self):
+        text = read(ROOT / "images/raid-toolchain/Containerfile")
+        self.assertIn("userdel --remove ubuntu", text)
+        self.assertIn("useradd --uid 1000 --user-group --create-home --shell /bin/bash raid", text)
+
+
+class Pins(unittest.TestCase):
+    def test_every_pin_is_a_github_release_asset_with_a_sha256(self):
+        seen = set()
+        for name, arch, sha, url in pins():
+            self.assertIn(arch, ("amd64", "arm64"))
+            self.assertRegex(sha, r"^[0-9a-f]{64}$")
+            self.assertRegex(url, r"^https://github\.com/[\w.-]+/[\w.-]+/releases/download/\S+$")
+            self.assertNotIn((name, arch), seen, f"{name}/{arch} pinned twice")
+            seen.add((name, arch))
+        for name in {n for n, _ in seen}:
+            self.assertEqual({a for n, a in seen if n == name}, {"amd64", "arm64"}, name)
+
+    def test_every_fetched_tool_is_pinned(self):
+        names = {row[0] for row in pins()}
+        used = set()
+        for p in [*WORKFLOWS, *CONTAINERFILES]:
+            for tool in re.findall(r'\bsh (?:\S*fetch-tool\.sh|"\$fetch")[ \t]+(\w+)', read(p)):
+                self.assertIn(tool, names, p.name)
+                used.add(tool)
+        self.assertEqual(used, names, "a pin nothing fetches")
+
+
+class Settings(unittest.TestCase):
+    def test_managed_settings(self):
+        s = json.loads(read(ROOT / "images/raid-control/managed-settings.json"))
+        perms = s["permissions"]
+        # Both keys under permissions (S4-F1: at the top level disableBypassPermissionsMode is ignored).
+        self.assertEqual(perms["disableBypassPermissionsMode"], "disable")
+        self.assertEqual(perms["disableAutoMode"], "disable")
+        self.assertNotIn("disableBypassPermissionsMode", s)
+        for key in ("allowManagedHooksOnly", "allowManagedPermissionRulesOnly"):
+            self.assertNotIn(key, s)
+            self.assertNotIn(key, perms)
+        for rule in perms["ask"] + perms["deny"]:
+            self.assertRegex(rule, r"^(Read|Edit|Write)\(//", rule)
+        self.assertIn("Read(//run/secrets/**)", perms["deny"])
+        self.assertEqual(s["env"]["DISABLE_AUTOUPDATER"], "1")
+
+    def test_vscode_machine_settings_forward_no_credentials(self):
+        s = json.loads(read(ROOT / "images/raid-control/vscode-machine-settings.json"))
+        self.assertIs(s["dev.containers.copyGitConfig"], False)
+        self.assertEqual(s["dev.containers.gitCredentialHelperConfigLocation"], "none")
+        self.assertIs(s["dev.containers.dockerCredentialHelper"], False)
+        self.assertIs(s["dev.containers.forwardWSLServices"], False)
+        self.assertIs(s["extensions.autoUpdate"], False)
+
+    def test_control_ships_both_files(self):
+        text = read(ROOT / "images/raid-control/Containerfile")
+        self.assertIn("--chown=0:0 --chmod=0444 images/raid-control/managed-settings.json "
+                      "/etc/claude-code/managed-settings.json", text)
+        self.assertIn("/home/raid/.vscode-server/data/Machine/settings.json", text)
+
+
+class Scripts(unittest.TestCase):
+    def test_provenance_names_the_signer_as_builder(self):
+        import provenance
+
+        out = io.StringIO()
+        ident = "https://github.com/joelpriddy/raid-images/.github/workflows/build.yml@refs/heads/main"
+        with contextlib.redirect_stdout(out):
+            provenance.main(["--builder-id", ident, "--repository", "https://github.com/joelpriddy/raid-images",
+                             "--commit", "a" * 40, "--invocation", "https://example.invalid/run/1",
+                             "--base", "docker.io/library/ubuntu@sha256:" + "b" * 64, "--image", "raid-toolchain",
+                             "linux/amd64=sha256:" + "c" * 64, "linux/arm64=sha256:" + "d" * 64])
+        doc = json.loads(out.getvalue())
+        self.assertEqual(doc["runDetails"]["builder"]["id"], ident)
+        self.assertEqual(set(doc["buildDefinition"]["internalParameters"]["platforms"]), {"linux/amd64", "linux/arm64"})
+
+    def test_the_bump_patterns_match_the_current_files(self):
+        import bump_base
+
+        text = read(ROOT / "images/raid-toolchain/Containerfile")
+        self.assertEqual(len(bump_base.FROM.findall(text)), 1)
+        for name in ("raid-toolchain", "raid-ci"):
+            self.assertEqual(len(bump_base.SNAPSHOT.findall(read(ROOT / "images" / name / "Containerfile"))), 1, name)
+
+
+if __name__ == "__main__":
+    unittest.main()

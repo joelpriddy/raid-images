@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "defaultMode": "default",
+    "disableBypassPermissionsMode": "disable",
+    "disableAutoMode": "disable",
+    "ask": [
+      "Edit(//workspace/harness/**)",
+      "Write(//workspace/harness/**)",
+      "Edit(//workspace/.claude/**)",
+      "Write(//workspace/.claude/**)"
+    ],
+    "deny": [
+      "Read(//run/secrets/**)",
+      "Edit(//run/secrets/**)",
+      "Read(//home/raid/.claude/.credentials.json)",
+      "Edit(//home/raid/.claude/.credentials.json)",
+      "Read(//home/raid/.config/gh/hosts.yml)",
+      "Edit(//home/raid/.config/gh/hosts.yml)"
+    ]
+  },
+  "env": {
+    "DISABLE_AUTOUPDATER": "1"
+  }
+}

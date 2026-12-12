@@ -1,0 +1,68 @@
+# raid-toolchain: the public RAID toolchain image (Planning/Containerized-Harness-Plan.md AD3 in the RAID workspace).
+# Ubuntu 24.04 pinned by index digest; apt packages from one dated Ubuntu snapshot (snapshot.ubuntu.com), so every
+# package version, dependencies included, is fixed by APT_SNAPSHOT; pwsh 7, uv and gh from GitHub release assets
+# checked against pins/tools.txt. A non-root user raid (uid 1000). No RAID code, no Claude Code binary and no
+# `powershell` shim: the harness wheel and Claude Code install into the home volume at first start (AD3, AD7).
+# Build context: the repository root (scripts/ and pins/ are copied in). The weekly base bump changes the FROM digest
+# and APT_SNAPSHOT together (scripts/bump_base.py).
+FROM docker.io/library/ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
+
+ARG TARGETARCH
+ARG APT_SNAPSHOT=20261211T000000Z
+
+SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    UV_PYTHON_DOWNLOADS=never \
+    POWERSHELL_TELEMETRY_OPTOUT=1 \
+    POWERSHELL_UPDATECHECK=Off \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    GH_NO_UPDATE_NOTIFIER=1 \
+    GH_PROMPT_DISABLED=1
+
+# ca-certificates comes from the live archive first only because the snapshot service is HTTPS; it is then reinstalled
+# at the snapshot's version with everything else.
+# hadolint ignore=DL3008,DL3009
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates \
+ && apt-get update --snapshot "${APT_SNAPSHOT}" \
+ && apt-get install -y --no-install-recommends --allow-downgrades --snapshot "${APT_SNAPSHOT}" \
+      ca-certificates curl git less libicu74 openssh-client python3.12 python3.12-venv python3-pip-whl tzdata xz-utils \
+ && apt-get upgrade -y --snapshot "${APT_SNAPSHOT}" \
+ && rm -rf /var/lib/apt/lists/* \
+ && ln -s /usr/bin/python3.12 /usr/local/bin/python
+
+COPY pins/tools.txt /opt/raid-build/pins/tools.txt
+COPY scripts/fetch-tool.sh /opt/raid-build/fetch-tool.sh
+
+RUN fetch=/opt/raid-build/fetch-tool.sh pins=/opt/raid-build/pins/tools.txt tmp=$(mktemp -d) \
+ && sh "$fetch" pwsh "${TARGETARCH}" "$tmp/pwsh.tar.gz" "$pins" \
+ && mkdir -p /opt/microsoft/powershell/7 \
+ && tar -xzf "$tmp/pwsh.tar.gz" -C /opt/microsoft/powershell/7 \
+ && chmod 0755 /opt/microsoft/powershell/7/pwsh \
+ && ln -s /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh \
+ && sh "$fetch" uv "${TARGETARCH}" "$tmp/uv.tar.gz" "$pins" \
+ && tar -xzf "$tmp/uv.tar.gz" -C "$tmp" \
+ && install -m 0755 "$tmp"/uv-*/uv "$tmp"/uv-*/uvx /usr/local/bin/ \
+ && sh "$fetch" gh "${TARGETARCH}" "$tmp/gh.tar.gz" "$pins" \
+ && tar -xzf "$tmp/gh.tar.gz" -C "$tmp" \
+ && install -m 0755 "$tmp"/gh_*/bin/gh /usr/local/bin/gh \
+ && rm -rf "$tmp" /opt/raid-build \
+ && pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()' \
+ && uv --version && gh --version && git --version && python --version
+
+# Ubuntu's image ships a user 'ubuntu' with uid 1000; RAID's user takes that uid (keep-id maps the boundary user to it).
+RUN userdel --remove ubuntu \
+ && useradd --uid 1000 --user-group --create-home --shell /bin/bash raid \
+ && passwd --lock raid >/dev/null \
+ && find / -xdev -perm /6000 -type f -exec chmod ug-s {} +
+
+LABEL org.opencontainers.image.title="raid-toolchain" \
+      org.opencontainers.image.description="RAID toolchain: Ubuntu 24.04, pwsh 7, Python 3.12, uv, git, gh, OpenSSH client. No RAID code." \
+      org.opencontainers.image.source="https://github.com/joelpriddy/raid-images" \
+      org.opencontainers.image.licenses="MIT"
+
+USER 1000:1000
+WORKDIR /home/raid
+CMD ["/bin/bash"]
