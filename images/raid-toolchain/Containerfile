@@ -25,8 +25,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # ca-certificates (and openssl and libssl3t64, which it pulls in) come from the live archive first only because the
 # snapshot service is HTTPS. All three are then named in the snapshot install with --allow-downgrades, so they end at
 # the snapshot's version like everything else; the check after it fails the build if any installed package still has a
-# version the snapshot does not hold.
-# hadolint ignore=DL3008,DL3009
+# version the snapshot does not hold. That check uses `apt list` (DL3027) because only it marks an installed version
+# that no configured source holds ([installed,local]); apt-get and apt-cache have no such listing.
+# hadolint ignore=DL3008,DL3009,DL3027
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
@@ -40,6 +41,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && ln -s /usr/bin/python3.12 /usr/local/bin/python
 
+# SC2016: the single quotes are intended; $PSVersionTable is PowerShell, expanded by pwsh, not by the shell.
+# hadolint ignore=SC2016
 RUN --mount=type=bind,source=pins/tools.txt,target=/tmp/raid-build/tools.txt \
     --mount=type=bind,source=scripts/fetch-tool.sh,target=/tmp/raid-build/fetch-tool.sh \
     fetch=/tmp/raid-build/fetch-tool.sh pins=/tmp/raid-build/tools.txt tmp=$(mktemp -d) \
