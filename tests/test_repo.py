@@ -205,6 +205,42 @@ class Containerfiles(unittest.TestCase):
         self.assertIn("useradd --uid 1000 --user-group --create-home --shell /bin/bash raid", text)
 
 
+CHAIN = ("/home/raid", "/home/raid/.vscode-server", "/home/raid/.vscode-server/data",
+         "/home/raid/.vscode-server/data/Machine", "/home/raid/.vscode-server/data/Machine/settings.json")
+
+
+def chain_modes(text: str) -> dict[str, tuple[str, str]]:
+    """The final owner and mode of each chain path after every COPY, chown, chmod and install -d, in file order.
+    Anything the parser does not model for a chain path (chown -R over it, install -d of it) is refused outright."""
+    state = {p: ("?", "?") for p in CHAIN}
+    joined = re.sub(r"\\\n\s*", " ", text)
+    for line in joined.splitlines():
+        if not line.startswith(("RUN ", "COPY ")):
+            continue
+        m = re.match(r"COPY (?:--chown=(\S+) )?(?:--chmod=(\S+) )?\S+ (\S+)$", line)
+        if m and m.group(3) in state:
+            state[m.group(3)] = (m.group(1) or "0:0", m.group(2) or "?")
+            continue
+        for cmd in re.split(r"&&|;|^RUN ", line):
+            words = cmd.split()
+            if not words:
+                continue
+            paths = [w for w in words[1:] if w.rstrip("/") in state or any(p.startswith(w.rstrip("/") + "/") for p in CHAIN)]
+            if not paths:
+                continue
+            if words[0] == "chown" and not words[1].startswith("-"):
+                for w in words[2:]:
+                    if w in state:
+                        state[w] = (words[1], state[w][1])
+            elif words[0] == "chmod" and not words[1].startswith("-"):
+                for w in words[2:]:
+                    if w in state:
+                        state[w] = (state[w][0], words[1])
+            else:
+                raise AssertionError(f"unmodelled change of a chain path: {cmd.strip()}")
+    return state
+
+
 class Pins(unittest.TestCase):
     def test_every_pin_is_a_github_release_asset_with_a_sha256(self):
         seen = set()
@@ -271,11 +307,21 @@ class Settings(unittest.TestCase):
         self.assertIn("chmod 0755 /home/raid/.vscode-server/data/Machine", text)
         # Renaming needs write permission on the parent only: every directory from /home/raid down to Machine/ is
         # root:raid with the sticky bit, so raid cannot move any of them aside (review round 3).
-        chain = "/home/raid /home/raid/.vscode-server /home/raid/.vscode-server/data"
-        self.assertIn(f"chown 0:1000 {chain}", text)
-        self.assertIn(f"chmod 1775 {chain}", text)
-        self.assertNotRegex(text, r"chown (-R )?1000:1000 /home/raid(/\.vscode-server)?\b(?!/\.)")
-        self.assertNotIn("chown -R", text)
+        self.assertEqual(chain_modes(text), {
+            "/home/raid": ("0:1000", "1775"),
+            "/home/raid/.vscode-server": ("0:1000", "1775"),
+            "/home/raid/.vscode-server/data": ("0:1000", "1775"),
+            "/home/raid/.vscode-server/data/Machine": ("0:0", "0755"),
+            "/home/raid/.vscode-server/data/Machine/settings.json": ("0:0", "0444"),
+        })
+
+    def test_chain_modes_sees_a_later_change(self):
+        base = read(ROOT / "images/raid-control/Containerfile")
+        for bad in ("RUN chmod 0775 /home/raid", "RUN chown raid /home/raid", "RUN chown 1000 /home/raid/.vscode-server",
+                    "RUN install -d -m 0777 /home/raid/.vscode-server/data", "RUN chown -R 1000:1000 /home/raid",
+                    "COPY --chown=1000:1000 x /home/raid/.vscode-server/data/Machine/settings.json"):
+            with self.assertRaises(AssertionError, msg=bad):
+                self.assertEqual(chain_modes(base + "\n" + bad + "\n"), chain_modes(base))
 
 
 class Scripts(unittest.TestCase):

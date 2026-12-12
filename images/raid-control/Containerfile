@@ -2,8 +2,9 @@
 # raid-toolchain plus the files that must exist before the first VS Code attach or Claude Code start.
 # - /etc/claude-code/managed-settings.json: root-owned, mode 0444, on the read-only root (S4-F1, S4-F3). This file is
 #   the baseline; PR C5 generates the full rule set from RaidGate (the consent ledger and promotion journal asks among
-#   them) and replaces it here through a pull request. No managed key refuses acceptEdits mode; its ask and deny rules
-#   are the layer that holds there (harness/docs/container.md).
+#   them) and replaces it here through a pull request. No managed key refuses acceptEdits mode; C5's PreToolUse hook
+#   denies every tool call whose permission_mode is acceptEdits, after a probe that it sees the mode (C5 starts no
+#   agent if it does not; plan v3.5, S4-F2), and the ask and deny rules here still apply (harness/docs/container.md).
 # - /home/raid/.vscode-server/data/Machine/settings.json: the Dev Containers machine-scoped settings with credential
 #   forwarding off (F19). WSL service forwarding (F23) is a host setting (the Windows user's VS Code settings), not
 #   this file. Podman copies image content into an empty named volume on its first mount, keeping owner and mode, so the
@@ -13,8 +14,8 @@
 #   Machine/ is root:root 0755 and settings.json root:root 0444. raid (and the VS Code server running as raid) can
 #   create and remove its own entries but cannot rename, remove or replace the root-owned ones, so moving data/ or
 #   .vscode-server/ aside, or a symbolic link in their place, fails. This makes the attack harder; the control is the
-#   per-attach check (owner, mode, realpath with no symbolic link in the chain, the three keys; raid control check,
-#   C4b/C5). S1 re-tests both, the rename attack included: Dev Containers writes a Copilot block into this file (F22),
+#   per-attach check (owner, mode, realpath with no symbolic link in the chain, the three keys, an allow-list of
+#   .vscode-server/ entries refusing server-env-setup, and userEnvProbe none; raid control check, C4b/C5). S1 re-tests both, the rename attack included: Dev Containers writes a Copilot block into this file (F22),
 #   and if a part of the chain must stay writable by raid the per-attach check alone is the control.
 # The workflow passes TOOLCHAIN_REF, the raid-toolchain image it built in the same run for the same platform.
 ARG TOOLCHAIN_REF
