@@ -132,14 +132,28 @@ jobs:
             if [ "$image" != raid-toolchain ]; then
               extra=(--build-arg "TOOLCHAIN_REF=localhost/raid-toolchain:$SHA-$ARCH" --pull=never)
             fi
-            buildah build --platform "linux/$ARCH" --layers=false --no-cache "${extra[@]}" \
+            # --format docker: buildah honours the Containerfiles' SHELL (bash -euo pipefail) only in docker format;
+            # in OCI format it ignores SHELL and runs every RUN under /bin/sh. The push below writes an OCI archive.
+            buildah build --format docker --platform "linux/$ARCH" --layers=false --no-cache "${extra[@]}" \
               --file "images/$image/Containerfile" --tag "localhost/$image:$SHA-$ARCH" .
             buildah push "localhost/$image:$SHA-$ARCH" "oci-archive:out/$image-$ARCH.tar"
-            trivy image --input "out/$image-$ARCH.tar" --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            # Trivy reads an OCI layout directory, not an oci-archive tar: scan the archive's own layout, unpacked,
+            # after checking it holds exactly the one manifest skopeo (and so publish) reads from the archive.
+            scan="$RUNNER_TEMP/scan-$image-$ARCH"
+            rm -rf "$scan" && mkdir -p "$scan"
+            tar -xf "out/$image-$ARCH.tar" -C "$scan"
+            scanned=$(jq -er '.manifests | if length == 1 then .[0].digest else error("not one manifest") end' \
+              "$scan/index.json")
+            raw="sha256:$(skopeo inspect --raw "oci-archive:out/$image-$ARCH.tar" | sha256sum | cut -d' ' -f1)"
+            if [ "$scanned" != "$raw" ]; then
+              echo "::error::$image $ARCH: the layout lists $scanned, skopeo reads $raw"
+              exit 1
+            fi
+            trivy image --input "$scan" --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
               --no-progress --scanners vuln --skip-db-update
-            # The manifest digest of the archive Trivy scanned; publish refuses to push anything else.
-            echo "sha256:$(skopeo inspect --raw "oci-archive:out/$image-$ARCH.tar" | sha256sum | cut -d' ' -f1)" \
-              > "out/$image-$ARCH.scanned"
+            rm -rf "$scan"
+            # The manifest digest Trivy scanned; publish refuses to push anything else.
+            echo "$scanned" > "out/$image-$ARCH.scanned"
           done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

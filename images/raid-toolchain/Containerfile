@@ -48,7 +48,8 @@ RUN apt-get update \
       ca-certificates openssl libssl3t64 \
       curl git less libicu74 openssh-client python3.12 python3.12-venv python3-pip-whl tzdata xz-utils \
  && apt-get upgrade -y --snapshot "${APT_SNAPSHOT}" \
- && stray=$(apt list --installed -o APT::Snapshot="${APT_SNAPSHOT}" 2>/dev/null | grep -F '[installed,local]' || true) \
+ && installed=$(apt list --installed -o APT::Snapshot="${APT_SNAPSHOT}" 2>/dev/null) \
+ && stray=$(printf '%s\n' "$installed" | grep -F '[installed,local]' || true) \
  && if [ -n "$stray" ]; then echo "Installed packages not in snapshot ${APT_SNAPSHOT}:"; echo "$stray"; exit 1; fi \
  && rm -rf /var/lib/apt/lists/* \
  && ln -s /usr/bin/python3.12 /usr/local/bin/python

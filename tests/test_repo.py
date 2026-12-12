@@ -127,6 +127,24 @@ class Workflows(unittest.TestCase):
         for path in ("/.github/", "/tests/", "/pins/", "/scripts/", "/images/"):
             self.assertRegex(owners, rf"(?m)^{re.escape(path)} @\S+$")
 
+    def test_shell_takes_effect_and_trivy_scans_a_layout(self):
+        # buildah ignores SHELL in OCI format (every RUN then runs under /bin/sh without pipefail), so the images that
+        # use SHELL are built in docker format; Trivy's --input reads an OCI layout directory, never the oci-archive.
+        build = jobs(read(ROOT / ".github/workflows/build.yml"))["build"]
+        uses_shell = any(re.search(r"(?m)^SHELL ", read(p)) for p in CONTAINERFILES)
+        for line in re.findall(r"buildah build[^\n]*", build):
+            if uses_shell:
+                self.assertIn("--format docker", line)
+        self.assertIn('trivy image --input "$scan"', build)
+        self.assertNotRegex(build, r'trivy image --input "out/[^"]*\.tar"')
+        self.assertIn('echo "$scanned" > "out/$image-$ARCH.scanned"', build)
+
+    def test_the_stray_check_cannot_pass_when_apt_list_fails(self):
+        # apt list runs on its own in the && chain, so its failure fails the build instead of yielding no strays.
+        text = read(ROOT / "images/raid-toolchain/Containerfile")
+        self.assertIn('installed=$(apt list --installed -o APT::Snapshot="${APT_SNAPSHOT}" 2>/dev/null)', text)
+        self.assertNotRegex(text, r"apt list[^\n]*\|")
+
     def test_gitleaks_scans_the_full_history(self):
         text = read(ROOT / ".github/workflows/secrets-scan.yml")
         self.assertIn("fetch-depth: 0", text)
