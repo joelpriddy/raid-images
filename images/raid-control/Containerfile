@@ -6,9 +6,12 @@
 #   are the layer that holds there (harness/docs/container.md).
 # - /home/raid/.vscode-server/data/Machine/settings.json: the Dev Containers machine-scoped settings with credential
 #   forwarding off (F19). WSL service forwarding (F23) is a host setting (the Windows user's VS Code settings), not
-#   this file. Podman copies image content into an empty named volume on its first mount, so the raid-home volume
-#   starts with this file before any attach; the file lives in a writable volume, so the managed settings deny agent
-#   edits to it and `raid control check` (C4b/C5) compares its keys on every start.
+#   this file. Podman copies image content into an empty named volume on its first mount, keeping owner and mode, so the
+#   raid-home volume starts with this file before any attach. The file and its Machine/ folder are root-owned (0444 and
+#   0755), and data/ is root:raid with the sticky bit (1775): raid (and the VS Code server running as raid) can create
+#   its own entries there but cannot rename or delete Machine/, so neither a file tool nor a Bash command running as
+#   raid can rewrite the settings Dev Containers reads on each attach. S1 re-tests this: Dev Containers writes a
+#   Copilot block into this file (F22); if it must stay writable, the fallback is a check on every attach.
 # The workflow passes TOOLCHAIN_REF, the raid-toolchain image it built in the same run for the same platform.
 ARG TOOLCHAIN_REF
 # hadolint ignore=DL3006
@@ -16,9 +19,14 @@ FROM ${TOOLCHAIN_REF}
 
 USER root
 COPY --chown=0:0 --chmod=0444 images/raid-control/managed-settings.json /etc/claude-code/managed-settings.json
-COPY --chown=1000:1000 --chmod=0644 images/raid-control/vscode-machine-settings.json /home/raid/.vscode-server/data/Machine/settings.json
+COPY --chown=0:0 --chmod=0444 images/raid-control/vscode-machine-settings.json /home/raid/.vscode-server/data/Machine/settings.json
 RUN chmod 0755 /etc/claude-code \
- && chown -R 1000:1000 /home/raid/.vscode-server \
+ && chown 1000:1000 /home/raid/.vscode-server \
+ && chmod 0755 /home/raid/.vscode-server \
+ && chown 0:1000 /home/raid/.vscode-server/data \
+ && chmod 1775 /home/raid/.vscode-server/data \
+ && chown 0:0 /home/raid/.vscode-server/data/Machine \
+ && chmod 0755 /home/raid/.vscode-server/data/Machine \
  && install -d -o 1000 -g 1000 -m 0700 /home/raid/.claude /home/raid/.ssh
 
 # RAID_CONTAINER tells raid it runs in container mode; the Quadlet unit sets RAID_STATE_DIR (R6) and the runtime flags
