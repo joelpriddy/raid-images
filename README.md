@@ -7,7 +7,7 @@ images by digest (`harness/src/raid/data/container/images.json` in the RAID harn
 | Image | What it holds | Used for |
 |---|---|---|
 | `ghcr.io/joelpriddy/raid-toolchain` | Ubuntu 24.04, PowerShell 7, Python 3.12, uv, git, gh, OpenSSH client; user `raid` (uid 1000) | The base of the other two |
-| `ghcr.io/joelpriddy/raid-control` | raid-toolchain plus Claude Code managed settings (`/etc/claude-code/managed-settings.json`, root-owned, 0444) and the VS Code Dev Containers machine settings with credential forwarding off | The long-lived `raid-control` agent container |
+| `ghcr.io/joelpriddy/raid-control` | raid-toolchain plus Claude Code managed settings (`/etc/claude-code/managed-settings.json`, root-owned, 0444) and the VS Code Dev Containers machine settings with credential forwarding off (WSL service forwarding is a host setting: `dev.containers.forwardWSLServices: false` in the Windows user's VS Code settings) | The long-lived `raid-control` agent container |
 | `ghcr.io/joelpriddy/raid-ci` | raid-toolchain plus ShellCheck, jq, zip and unzip | CI worker containers |
 
 Every image is built for `linux/amd64` and `linux/arm64` and published as one multi-arch index.
@@ -15,23 +15,30 @@ Every image is built for `linux/amd64` and `linux/arm64` and published as one mu
 ## How an image is made
 
 - **Pinned inputs.** The Ubuntu base is pinned by index digest. Every apt package comes from one dated Ubuntu
-  snapshot (`APT_SNAPSHOT`, snapshot.ubuntu.com), so each package version, dependencies included, is fixed. Every
+  snapshot (`APT_SNAPSHOT`, snapshot.ubuntu.com), so each package version, dependencies included, is fixed; the
+  toolchain build fails if any installed package has a version the snapshot does not hold (ca-certificates, openssl
+  and libssl3t64 come from the live archive first, for HTTPS, and are reinstalled at the snapshot version). Every
   other download (PowerShell, uv, gh, ShellCheck, and the workflow tools) is a GitHub release asset checked against
-  its SHA-256 in `pins/tools.txt` by `scripts/fetch-tool.sh`.
-- **Build** (`.github/workflows/build.yml`, every push and pull request): rootless buildah on GitHub's free native
-  runners, one per platform (no QEMU, no Docker). Trivy scans each image, and a fixable high or critical finding fails
-  the build. Pull requests, forks included, run with read-only rights and never push.
-- **Publish** (main only, the only job with `packages: write` and `id-token: write`): pushes each platform image by
-  digest, makes one index per image, signs the index and its platform manifests keyless with cosign (Sigstore), and
-  attaches an SPDX SBOM (Syft) for each platform and SLSA v1 provenance to the index with `cosign attest`. The signer
+  its SHA-256 in `pins/tools.txt` by `scripts/fetch-tool.sh`, bind-mounted into the build step (never copied into a
+  layer) and unpacked without the archive's owners or modes. `.containerignore` admits only the files the builds read.
+- **Build** (`.github/workflows/build.yml`, every push, pull request and week): rootless buildah on GitHub's free
+  native runners, one per platform (no QEMU, no Docker; `scripts/require-versions.sh` fails below buildah 1.33 or
+  skopeo 1.13). Trivy scans each image, and a fixable high or critical finding fails the build; its database is
+  downloaded once per job from a mirror list and its version goes in the run summary. Each job records the manifest
+  digest it scanned. Pull requests, forks included, run with read-only rights and never push.
+- **Publish** (main, on a push or a manual run; the weekly run builds and scans only; the only job with
+  `packages: write` and `id-token: write`): copies each platform image with `skopeo copy --preserve-digests` and stops
+  if a pushed digest is not the scanned one, makes one index per image, signs the index and its platform manifests
+  keyless with cosign (Sigstore), and attests an SPDX SBOM (Syft) to each platform manifest and SLSA v1 provenance to
+  the index with `cosign attest`. The signer
   identity is `https://github.com/joelpriddy/raid-images/.github/workflows/build.yml@refs/heads/main`, issuer
   `https://token.actions.githubusercontent.com`.
 - **Secrets scan** (`.github/workflows/secrets-scan.yml`): gitleaks over the full git history on every push, pull
   request and week.
 - **Weekly base bump** (`.github/workflows/base-bump.yml`): opens a pull request that moves the base digest and the
   apt snapshot. A person reviews and merges it; nothing is applied automatically. A pull request opened by the
-  workflow does not start the build by itself: run the build workflow on its branch (Run workflow), or close and
-  reopen the pull request.
+  workflow does not start any check by itself: close and reopen the pull request, which starts both build and
+  secrets-scan (or start each with Run workflow on its branch).
 - **Rules** (`tests/test_repo.py`, run in the lint job with actionlint and hadolint): actions pinned by commit SHA, no
   `pull_request_target`, read-only rights by default, signing rights only in the publish job on main, bases pinned by
   digest, a non-root final user, no `powershell` shim, every download pinned, no Docker.
@@ -46,8 +53,10 @@ cosign verify ghcr.io/joelpriddy/raid-toolchain@sha256:<index digest> \
   --certificate-identity https://github.com/joelpriddy/raid-images/.github/workflows/build.yml@refs/heads/main \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com
 cosign verify-attestation --type slsaprovenance1 <same identity flags> ghcr.io/joelpriddy/raid-toolchain@sha256:<index digest>
-cosign verify-attestation --type spdxjson <same identity flags> ghcr.io/joelpriddy/raid-toolchain@sha256:<index digest>
+cosign verify-attestation --type spdxjson <same identity flags> ghcr.io/joelpriddy/raid-toolchain@sha256:<platform digest>
 ```
+
+The SBOM is attested to each platform manifest, so its check names a platform digest (the run summary lists them).
 
 In RAID, `raid image verify` runs these checks for every pin, and also checks that the registry lists each pinned
 platform digest under the pinned index.
@@ -61,10 +70,13 @@ platform digest under the pinned index.
 
 ## Repository settings
 
-- `main` is protected: changes arrive by pull request, the `lint`, `build` and `gitleaks` checks must pass, and force
-  pushes and deletion are off.
-- Actions: "Allow GitHub Actions to create and approve pull requests" on (create only, for the weekly base bump).
-- Packages: the three images are public.
+- `main` is protected: changes arrive by pull request with one approval, "Require review from Code Owners" on
+  (`.github/CODEOWNERS` covers the workflows, the rules in `tests/`, the pins, the scripts and the images), the
+  `lint`, `build (amd64)`, `build (arm64)` and `gitleaks` checks must pass, and force pushes and deletion are off.
+- Actions: "Require approval for all outside collaborators" for workflows from forks; "Allow GitHub Actions to create
+  and approve pull requests" on (create only, for the weekly base bump).
+- Packages: after the first publish, set each of the three packages to public (Package settings, Change visibility);
+  a new GHCR package starts private, and RAID pulls anonymously.
 
 ## Local checks
 

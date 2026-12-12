@@ -65,7 +65,9 @@ class Workflows(unittest.TestCase):
                 writes = {w for w in ("id-token: write", "packages: write") if w in job}
                 if p.name == "build.yml" and name == "publish":
                     self.assertEqual(writes, {"id-token: write", "packages: write"})
-                    self.assertIn("github.event_name != 'pull_request' && github.ref == 'refs/heads/main'", job)
+                    # push and manual runs only: the weekly schedule and pull requests never publish
+                    self.assertIn("if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') "
+                                  "&& github.ref == 'refs/heads/main'", job)
                     self.assertIn("cosign sign --yes --recursive", job)
                     self.assertIn("--type spdxjson", job)
                     self.assertIn("--type slsaprovenance1", job)
@@ -86,6 +88,40 @@ class Workflows(unittest.TestCase):
         self.assertIn("--severity HIGH,CRITICAL --ignore-unfixed --exit-code 1", build)
         self.assertIn("contents: read", build)
         self.assertNotIn("qemu", build.lower())
+
+    def test_publish_pushes_exactly_the_scanned_digests(self):
+        text = read(ROOT / ".github/workflows/build.yml")
+        build, publish = jobs(text)["build"], jobs(text)["publish"]
+        self.assertIn("--skip-db-update", build)
+        self.assertIn("--db-repository ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2", build)
+        self.assertIn('> "out/$image-$ARCH.scanned"', build)
+        self.assertIn("out/*.scanned", build)
+        self.assertIn("skopeo copy --preserve-digests --digestfile", publish)
+        self.assertIn('if [ "$digest" != "$scanned" ]; then', publish)
+        self.assertNotRegex(publish, r"buildah push[^\n]*oci-archive:")
+        # SBOMs to each platform manifest, provenance to the index
+        self.assertIn('cosign attest --yes --type spdxjson --predicate "out/$image-$arch.spdx.json" "$ref@${entry#*=}"',
+                      publish)
+        self.assertIn('--type slsaprovenance1 --predicate "out/$image.provenance.json" "$ref@$index"', publish)
+        for job in (build, publish):
+            self.assertIn("sh scripts/require-versions.sh buildah skopeo", job)
+
+    def test_required_check_names_match_the_readme(self):
+        build = read(ROOT / ".github/workflows/build.yml")
+        self.assertIn("    name: build (${{ matrix.arch }})\n", build)
+        readme = read(ROOT / "README.md")
+        for check in ("`lint`", "`build (amd64)`", "`build (arm64)`", "`gitleaks`"):
+            self.assertIn(check, readme)
+
+    def test_scans_cancel_superseded_pull_request_runs(self):
+        for name in ("build.yml", "secrets-scan.yml"):
+            self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
+                          read(ROOT / ".github/workflows" / name), name)
+
+    def test_codeowners_cover_the_workflows_and_rules(self):
+        owners = read(ROOT / ".github/CODEOWNERS")
+        for path in ("/.github/", "/tests/", "/pins/", "/scripts/", "/images/"):
+            self.assertRegex(owners, rf"(?m)^{re.escape(path)} @\S+$")
 
     def test_gitleaks_scans_the_full_history(self):
         text = read(ROOT / ".github/workflows/secrets-scan.yml")
@@ -123,6 +159,31 @@ class Containerfiles(unittest.TestCase):
         snaps = {m for p in CONTAINERFILES for m in re.findall(r"^ARG APT_SNAPSHOT=(\S+)$", read(p), flags=re.M)}
         self.assertEqual(len(snaps), 1)
         self.assertRegex(snaps.pop(), r"^\d{8}T\d{6}Z$")
+
+    def test_archives_unpack_without_their_owners_or_modes(self):
+        for p in CONTAINERFILES:
+            for line in re.findall(r"\btar (?!--no-same-owner --no-same-permissions )(-[^\n]*)", read(p)):
+                self.fail(f"{p.parent.name}: bare tar {line}")
+        toolchain = read(ROOT / "images/raid-toolchain/Containerfile")
+        self.assertIn('untar() { tar --no-same-owner --no-same-permissions "$@"; }', toolchain)
+        self.assertIn("tar --no-same-owner --no-same-permissions -xJf", read(ROOT / "images/raid-ci/Containerfile"))
+
+    def test_build_files_are_bind_mounted_never_copied(self):
+        for name in ("raid-toolchain", "raid-ci"):
+            text = read(ROOT / "images" / name / "Containerfile")
+            self.assertNotRegex(text, r"(?m)^COPY ", name)
+            self.assertIn("--mount=type=bind,source=pins/tools.txt,target=/tmp/raid-build/tools.txt", text, name)
+        ignore = read(ROOT / ".containerignore").splitlines()
+        self.assertEqual(ignore[1], "*")
+        for p in CONTAINERFILES:
+            for src in re.findall(r"source=(\S+?),", read(p)) + re.findall(r"^COPY [^\n]* (\S+) \S+$", read(p),
+                                                                              flags=re.M):
+                self.assertIn("!" + src, ignore, f"{p.parent.name}: {src} is not in the build context")
+
+    def test_snapshot_packages_are_checked(self):
+        text = read(ROOT / "images/raid-toolchain/Containerfile")
+        self.assertIn("ca-certificates openssl libssl3t64", text)
+        self.assertIn("grep -F '[installed,local]'", text)
 
     def test_the_toolchain_user_is_uid_1000_named_raid(self):
         text = read(ROOT / "images/raid-toolchain/Containerfile")
@@ -166,6 +227,12 @@ class Settings(unittest.TestCase):
         for rule in perms["ask"] + perms["deny"]:
             self.assertRegex(rule, r"^(Read|Edit|Write)\(//", rule)
         self.assertIn("Read(//run/secrets/**)", perms["deny"])
+        for path in ("//home/raid/.vscode-server/data/Machine/settings.json", "//home/raid/.git-credentials",
+                     "//home/raid/.ssh/**"):
+            for tool in ("Edit", "Write"):
+                self.assertIn(f"{tool}({path})", perms["deny"])
+        for path in ("//home/raid/.git-credentials", "//home/raid/.ssh/**"):
+            self.assertIn(f"Read({path})", perms["deny"])
         self.assertEqual(s["env"]["DISABLE_AUTOUPDATER"], "1")
 
     def test_vscode_machine_settings_forward_no_credentials(self):
@@ -173,7 +240,8 @@ class Settings(unittest.TestCase):
         self.assertIs(s["dev.containers.copyGitConfig"], False)
         self.assertEqual(s["dev.containers.gitCredentialHelperConfigLocation"], "none")
         self.assertIs(s["dev.containers.dockerCredentialHelper"], False)
-        self.assertIs(s["dev.containers.forwardWSLServices"], False)
+        # forwardWSLServices is a host (Windows user) setting; in the container it has no effect (README, F23)
+        self.assertNotIn("dev.containers.forwardWSLServices", s)
         self.assertIs(s["extensions.autoUpdate"], False)
 
     def test_control_ships_both_files(self):
@@ -184,6 +252,11 @@ class Settings(unittest.TestCase):
 
 
 class Scripts(unittest.TestCase):
+    def test_require_versions_knows_the_runner_tools(self):
+        text = read(ROOT / "scripts/require-versions.sh")
+        self.assertIn("buildah) min=1.33.0", text)
+        self.assertIn("skopeo) min=1.13.0", text)
+
     def test_provenance_names_the_signer_as_builder(self):
         import provenance
 
