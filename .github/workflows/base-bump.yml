@@ -3,7 +3,9 @@
 # person reviews and merges the pull request, the build workflow publishes on main, and RAID takes the new digests only
 # through a repin pull request in the harness and a promotion.
 # A pull request opened with GITHUB_TOKEN does not start other workflows, so the reviewer starts the build check on the
-# branch with "Run workflow" (workflow_dispatch) or by closing and reopening the pull request.
+# branch with "Run workflow" (workflow_dispatch) or by closing and reopening the pull request. Closing and reopening
+# starts every pull_request workflow (build and secrets-scan), which the required checks need; Run workflow starts only
+# the one chosen, so run both build and secrets-scan that way.
 # Needs the repository setting "Allow GitHub Actions to create and approve pull requests" (create only; RAID never
 # lets a workflow approve). Actions are pinned by commit SHA.
 name: base-bump
@@ -64,4 +66,4 @@ jobs:
           git push origin "$branch"
           gh pr create --base main --head "$branch" \
             --title "Weekly base bump: ubuntu 24.04 and apt snapshot $SNAPSHOT" \
-            --body "Automated weekly base bump (Q27). Base: \`docker.io/library/ubuntu:24.04@$DIGEST\`. Apt snapshot: \`$SNAPSHOT\`. Start the build check with Run workflow on this branch, review the Trivy results, then merge. RAID takes the new image digests only through a repin pull request and a promotion."
+            --body "Automated weekly base bump (Q27). Base: \`docker.io/library/ubuntu:24.04@$DIGEST\`. Apt snapshot: \`$SNAPSHOT\`. Close and reopen this pull request to start the build and secrets-scan checks (or Run workflow for each on this branch), review the Trivy results, then merge. RAID takes the new image digests only through a repin pull request and a promotion."

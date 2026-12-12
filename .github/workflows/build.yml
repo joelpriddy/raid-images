@@ -2,12 +2,15 @@
 # - lint: every event. actionlint, hadolint and the repository rules (tests/), read-only.
 # - build: every event, per platform on GitHub's free native runners (ubuntu-24.04 for amd64, ubuntu-24.04-arm for
 #   arm64; no QEMU). Builds raid-toolchain, then raid-control and raid-ci on top of it, with buildah (rootless; no
-#   Docker), scans each with Trivy (a fixable high or critical finding fails the build) and keeps each image as an OCI
-#   archive artifact. Read-only rights: pull-request code, forks included, never holds package or signing rights.
-# - publish: main (push, the weekly run and manual runs) only, after build. Pushes each platform image by digest,
-#   makes one multi-arch index per image, signs the index and its platform manifests keyless with cosign (the signer
-#   identity is this workflow file on refs/heads/main), and attaches SBOM (SPDX, Syft) and SLSA v1 provenance
-#   attestations to the index digest with cosign attest. The only job with id-token and packages: write.
+#   Docker), scans each with Trivy (a fixable high or critical finding fails the build; one vulnerability database
+#   download per job from a mirror list, its version in the run summary) and keeps each image as an OCI archive
+#   artifact with the manifest digest that was scanned. Read-only rights: pull-request code, forks included, never
+#   holds package or signing rights.
+# - publish: main, on a push or a manual run only (the weekly run builds and scans, and publishes nothing), after
+#   build. Copies each platform image with skopeo --preserve-digests and refuses a pushed digest that is not the one
+#   build scanned, makes one multi-arch index per image, signs the index and its platform manifests keyless with
+#   cosign (the signer identity is this workflow file on refs/heads/main), attests an SPDX SBOM (Syft) to each platform
+#   manifest and SLSA v1 provenance to the index with cosign attest. The only job with id-token and packages: write.
 # RAID pins an index digest only after `raid image verify` (cosign verify and verify-attestation with this workflow's
 # identity), a review and a promotion. No tag is ever pinned; tags here are for people only.
 # Actions are pinned by commit SHA; tools come from pins/tools.txt by SHA-256 (scripts/fetch-tool.sh).
@@ -53,15 +56,20 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
       - name: actionlint
-        run: actionlint -color
+        run: |
+          actionlint -version
+          actionlint -color
 
       - name: hadolint
-        run: hadolint images/*/Containerfile
+        run: |
+          hadolint --version
+          hadolint images/*/Containerfile
 
       - name: Repository rules
         run: python3 -m unittest discover -s tests -v
 
   build:
+    name: build (${{ matrix.arch }})
     needs: lint
     strategy:
       fail-fast: true
@@ -89,6 +97,26 @@ jobs:
           tar -xzf "$RUNNER_TEMP/trivy.tar.gz" -C "$RUNNER_TEMP/bin" trivy
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
+      - name: Check tool versions
+        run: sh scripts/require-versions.sh buildah skopeo
+
+      - name: Download the Trivy database once
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          trivy --version
+          trivy image --download-db-only --no-progress \
+            --db-repository ghcr.io/aquasecurity/trivy-db:2,public.ecr.aws/aquasecurity/trivy-db:2
+          mkdir -p out
+          trivy version --format json > "out/trivy-db-$ARCH.json"
+          {
+            echo "### Trivy database ($ARCH)"
+            echo '```json'
+            cat "out/trivy-db-$ARCH.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Build, scan and save
         env:
           ARCH: ${{ matrix.arch }}
@@ -106,18 +134,23 @@ jobs:
               --file "images/$image/Containerfile" --tag "localhost/$image:$SHA-$ARCH" .
             buildah push "localhost/$image:$SHA-$ARCH" "oci-archive:out/$image-$ARCH.tar"
             trivy image --input "out/$image-$ARCH.tar" --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
-              --no-progress --scanners vuln
+              --no-progress --scanners vuln --skip-db-update
+            # The manifest digest of the archive Trivy scanned; publish refuses to push anything else.
+            echo "sha256:$(skopeo inspect --raw "oci-archive:out/$image-$ARCH.tar" | sha256sum | cut -d' ' -f1)" \
+              > "out/$image-$ARCH.scanned"
           done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: images-${{ matrix.arch }}
-          path: out/*.tar
+          path: |
+            out/*.tar
+            out/*.scanned
           retention-days: 3
           if-no-files-found: error
 
   publish:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -148,12 +181,19 @@ jobs:
           tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$RUNNER_TEMP/bin" syft
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
 
+      - name: Check tool versions
+        run: |
+          sh scripts/require-versions.sh buildah skopeo
+          "$RUNNER_TEMP/bin/cosign" version
+          "$RUNNER_TEMP/bin/syft" version
+
       - name: Log in to GHCR
         env:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: |
           printf '%s' "$TOKEN" | buildah login --username "$ACTOR" --password-stdin ghcr.io
+          printf '%s' "$TOKEN" | skopeo login --username "$ACTOR" --password-stdin ghcr.io
           printf '%s' "$TOKEN" | cosign login ghcr.io --username "$ACTOR" --password-stdin
 
       - name: Push, index, sign and attest
@@ -174,8 +214,14 @@ jobs:
             buildah manifest create "$image-index"
             platforms=()
             for arch in amd64 arm64; do
-              buildah push --digestfile "out/$image-$arch.digest" "oci-archive:out/$image-$arch.tar" "docker://$ref:$SHA-$arch"
+              skopeo copy --preserve-digests --digestfile "out/$image-$arch.digest" \
+                "oci-archive:out/$image-$arch.tar" "docker://$ref:$SHA-$arch"
               digest=$(cat "out/$image-$arch.digest")
+              scanned=$(cat "out/$image-$arch.scanned")
+              if [ "$digest" != "$scanned" ]; then
+                echo "::error::$image $arch: pushed $digest, but build scanned $scanned"
+                exit 1
+              fi
               buildah manifest add "$image-index" "docker://$ref@$digest"
               platforms+=("linux/$arch=$digest")
               syft "oci-archive:out/$image-$arch.tar" --output "spdx-json=out/$image-$arch.spdx.json"
@@ -183,8 +229,10 @@ jobs:
             buildah manifest push --all --digestfile "out/$image.index" "$image-index" "docker://$ref:$SHA"
             index=$(cat "out/$image.index")
             cosign sign --yes --recursive "$ref@$index"
-            for arch in amd64 arm64; do
-              cosign attest --yes --type spdxjson --predicate "out/$image-$arch.spdx.json" "$ref@$index"
+            # One SBOM per platform manifest, attested to that manifest's digest (raid image verify checks each).
+            for entry in "${platforms[@]}"; do
+              arch=${entry%%=*}; arch=${arch#linux/}
+              cosign attest --yes --type spdxjson --predicate "out/$image-$arch.spdx.json" "$ref@${entry#*=}"
             done
             python3 scripts/provenance.py --builder-id "$identity" --repository "$SERVER/$REPOSITORY" \
               --commit "$SHA" --invocation "$SERVER/$REPOSITORY/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT" \
@@ -192,7 +240,7 @@ jobs:
             cosign attest --yes --type slsaprovenance1 --predicate "out/$image.provenance.json" "$ref@$index"
             cosign verify "$ref@$index" --certificate-identity "$identity" \
               --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
-            buildah manifest push --all "$image-index" "docker://$ref:latest"
+            skopeo copy --all --preserve-digests "docker://$ref@$index" "docker://$ref:latest"
             summary+=("| $image | \`$ref@$index\` | ${platforms[*]} |")
           done
           {
