@@ -14,9 +14,11 @@
 #   Machine/ is root:root 0755 and settings.json root:root 0444. raid (and the VS Code server running as raid) can
 #   create and remove its own entries but cannot rename, remove or replace the root-owned ones, so moving data/ or
 #   .vscode-server/ aside, or a symbolic link in their place, fails. This makes the attack harder; the control is the
-#   per-attach check (owner, mode, realpath with no symbolic link in the chain, the three keys, an allow-list of
-#   .vscode-server/ entries refusing server-env-setup, and userEnvProbe none; raid control check, C4b/C5). S1 re-tests both, the rename attack included: Dev Containers writes a Copilot block into this file (F22),
-#   and if a part of the chain must stay writable by raid the per-attach check alone is the control.
+#   per-attach check (raid control check, C4b/C5): owner, mode, realpath with no symbolic link in the chain, the three
+#   keys, an allow-list of .vscode-server/ entries refusing server-env-setup, bin/ and cli/ removed as root before each
+#   attach, and a host-side attached configuration with userEnvProbe none, compared by hash. S1 re-tests all of it,
+#   the rename attack and a tampered server included. Dev Containers writes a Copilot block into this file (F22); if a
+#   part of the chain must stay writable by raid, the per-attach check alone is the control.
 # The workflow passes TOOLCHAIN_REF, the raid-toolchain image it built in the same run for the same platform.
 ARG TOOLCHAIN_REF
 # hadolint ignore=DL3006

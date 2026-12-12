@@ -7,6 +7,7 @@ and hadolint run beside them in the build workflow's lint job. Run: python3 -m u
 from __future__ import annotations
 
 import contextlib
+import posixpath
 import io
 import json
 import re
@@ -209,35 +210,79 @@ CHAIN = ("/home/raid", "/home/raid/.vscode-server", "/home/raid/.vscode-server/d
          "/home/raid/.vscode-server/data/Machine", "/home/raid/.vscode-server/data/Machine/settings.json")
 
 
+FILE_VERBS = {"chmod", "chown", "chgrp", "install", "mkdir", "mv", "ln", "rm", "cp", "touch", "tee", "setfacl",
+              "sh", "bash", "env", "find", "xargs", "rsync", "tar", "dd", "truncate", "sed", "perl", "python3"}
+
+
 def chain_modes(text: str) -> dict[str, tuple[str, str]]:
-    """The final owner and mode of each chain path after every COPY, chown, chmod and install -d, in file order.
-    Anything the parser does not model for a chain path (chown -R over it, install -d of it) is refused outright."""
+    """The final owner and mode of each chain path, replaying in file order the forms the Containerfile uses: COPY or
+    ADD (any case) with --chown/--chmod onto a chain path, and RUN steps `chown OWNER PATH...`, `chmod MODE PATH...`
+    and `install -d [-o U] [-g G] [-m M] PATH...` of raid's own folders directly in /home/raid (not chain paths).
+    Paths are normalised with posixpath.normpath. It is not a shell, so it fails closed: exec-form RUN, any file
+    command with a variable, glob or substitution, a relative path, a /home path it cannot place, an unmodelled
+    command (mkdir, mv, ln, sh -c and the like) touching /home, or another instruction naming /home raises
+    AssertionError."""
     state = {p: ("?", "?") for p in CHAIN}
     joined = re.sub(r"\\\n\s*", " ", text)
+
+    def absolute(word: str, where: str) -> str:
+        if not word.startswith("/"):
+            raise AssertionError(f"relative path in a file command: {where}")
+        return posixpath.normpath(word)
+
     for line in joined.splitlines():
-        if not line.startswith(("RUN ", "COPY ")):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
             continue
-        m = re.match(r"COPY (?:--chown=(\S+) )?(?:--chmod=(\S+) )?\S+ (\S+)$", line)
-        if m and m.group(3) in state:
-            state[m.group(3)] = (m.group(1) or "0:0", m.group(2) or "?")
+        head = stripped.split(None, 1)[0].upper()
+        if head in ("COPY", "ADD"):
+            m = re.match(r"(?i)(?:COPY|ADD) ((?:--\S+ )*)\S+ (\S+)$", stripped)
+            dest = posixpath.normpath(m.group(2)) if m and m.group(2).startswith("/") else None
+            if dest is None:
+                raise AssertionError(f"unmodelled {head}: {stripped}")
+            if dest.startswith("/home"):
+                if dest not in state:
+                    raise AssertionError(f"{head} into /home outside the chain: {stripped}")
+                flags = dict(f.split("=", 1) for f in m.group(1).split() if "=" in f)
+                state[dest] = (flags.get("--chown", "0:0"), flags.get("--chmod", "?"))
             continue
-        for cmd in re.split(r"&&|;|^RUN ", line):
+        if head != "RUN":
+            if "/home" in stripped and head not in ("WORKDIR", "LABEL"):
+                raise AssertionError(f"unmodelled instruction naming /home: {stripped}")
+            continue
+        body = stripped[3:].strip()
+        if body.startswith("["):
+            raise AssertionError(f"exec-form RUN: {stripped}")
+        for cmd in re.split(r"&&|\|\||;|\|", body):
             words = cmd.split()
             if not words:
                 continue
-            paths = [w for w in words[1:] if w.rstrip("/") in state or any(p.startswith(w.rstrip("/") + "/") for p in CHAIN)]
-            if not paths:
+            verb = words[0]
+            if verb not in FILE_VERBS:
+                if "/home" in cmd:
+                    raise AssertionError(f"unmodelled command naming /home: {cmd.strip()}")
                 continue
-            if words[0] == "chown" and not words[1].startswith("-"):
+            if re.search(r"[$*?\[\]`{}]", cmd):
+                raise AssertionError(f"variable, glob or substitution in a file command: {cmd.strip()}")
+            if verb in ("chown", "chmod"):
+                if len(words) < 3 or words[1].startswith("-"):
+                    raise AssertionError(f"unmodelled {verb}: {cmd.strip()}")
                 for w in words[2:]:
-                    if w in state:
-                        state[w] = (words[1], state[w][1])
-            elif words[0] == "chmod" and not words[1].startswith("-"):
-                for w in words[2:]:
-                    if w in state:
-                        state[w] = (state[w][0], words[1])
-            else:
-                raise AssertionError(f"unmodelled change of a chain path: {cmd.strip()}")
+                    t = absolute(w, cmd.strip())
+                    if t.startswith("/home"):
+                        if t not in state:
+                            raise AssertionError(f"{verb} of a /home path outside the chain: {cmd.strip()}")
+                        state[t] = (words[1], state[t][1]) if verb == "chown" else (state[t][0], words[1])
+            elif verb == "install" and words[1:2] == ["-d"]:
+                rest = words[2:]
+                while rest and rest[0] in ("-o", "-g", "-m"):
+                    rest = rest[2:]
+                for w in rest:
+                    t = absolute(w, cmd.strip())
+                    if t.startswith("/home") and (posixpath.dirname(t) != "/home/raid" or t in state):
+                        raise AssertionError(f"install -d near the chain: {cmd.strip()}")
+            elif "/home" in cmd or any(not w.startswith(("-", "/")) for w in words[1:]):
+                raise AssertionError(f"unmodelled {verb} near /home or with a relative path: {cmd.strip()}")
     return state
 
 
@@ -319,7 +364,13 @@ class Settings(unittest.TestCase):
         base = read(ROOT / "images/raid-control/Containerfile")
         for bad in ("RUN chmod 0775 /home/raid", "RUN chown raid /home/raid", "RUN chown 1000 /home/raid/.vscode-server",
                     "RUN install -d -m 0777 /home/raid/.vscode-server/data", "RUN chown -R 1000:1000 /home/raid",
-                    "COPY --chown=1000:1000 x /home/raid/.vscode-server/data/Machine/settings.json"):
+                    "COPY --chown=1000:1000 x /home/raid/.vscode-server/data/Machine/settings.json",
+                    "RUN chmod 0775 /home/raid/", "RUN chown 1000:1000 /home/raid/.vscode-server/./data",
+                    "add --chown=1000:1000 x /home/raid/.vscode-server/data/Machine/settings.json",
+                    "ADD x /home/raid/.vscode-server/data/Machine/settings.json", "run chmod 0777 /home/raid",
+                    'RUN ["chmod", "0777", "/home/raid"]', "RUN sh -c 'chmod 0777 /home/raid'",
+                    "RUN d=/home/raid && chmod 0777 $d", "RUN chmod 0777 /home/rai*", "RUN mkdir /home/raid/x",
+                    "RUN cd /home/raid && chmod 0777 .vscode-server", "WORKDIR /home/raid\nRUN chmod 0777 ."):
             with self.assertRaises(AssertionError, msg=bad):
                 self.assertEqual(chain_modes(base + "\n" + bad + "\n"), chain_modes(base))
 
