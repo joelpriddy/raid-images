@@ -7,7 +7,7 @@ images by digest (`harness/src/raid/data/container/images.json` in the RAID harn
 | Image | What it holds | Used for |
 |---|---|---|
 | `ghcr.io/joelpriddy/raid-toolchain` | Ubuntu 24.04, PowerShell 7, Python 3.12, uv, git, gh, OpenSSH client; user `raid` (uid 1000) | The base of the other two |
-| `ghcr.io/joelpriddy/raid-control` | raid-toolchain plus Claude Code managed settings (`/etc/claude-code/managed-settings.json`, root-owned, 0444) and the VS Code Dev Containers machine settings with credential forwarding off (WSL service forwarding is a host setting: `dev.containers.forwardWSLServices: false` in the Windows user's VS Code settings) | The long-lived `raid-control` agent container |
+| `ghcr.io/joelpriddy/raid-control` | raid-toolchain plus Claude Code managed settings (`/etc/claude-code/managed-settings.json`, root-owned, 0444) and the VS Code Dev Containers machine settings with credential forwarding off (root-owned, 0444, in a root-owned `Machine/` folder; WSL service forwarding is a host setting: `dev.containers.forwardWSLServices: false` in the Windows user's VS Code settings) | The long-lived `raid-control` agent container |
 | `ghcr.io/joelpriddy/raid-ci` | raid-toolchain plus ShellCheck, jq, zip and unzip | CI worker containers |
 
 Every image is built for `linux/amd64` and `linux/arm64` and published as one multi-arch index.
@@ -43,7 +43,8 @@ Every image is built for `linux/amd64` and `linux/arm64` and published as one mu
   `pull_request_target`, read-only rights by default, signing rights only in the publish job on main, bases pinned by
   digest, a non-root final user, no `powershell` shim, every download pinned, no Docker.
 
-Every tool used is free: GitHub Actions on a public repository, ghcr.io for public images, buildah, cosign, Syft,
+Every tool used is free: GitHub Actions on a public repository (the arm64 runners `ubuntu-24.04-arm` are free only
+for public repositories; a private copy of this repository would pay for them), ghcr.io for public images, buildah, cosign, Syft,
 Trivy, gitleaks, actionlint and hadolint.
 
 ## Verify an image
@@ -70,9 +71,14 @@ platform digest under the pinned index.
 
 ## Repository settings
 
-- `main` is protected: changes arrive by pull request with one approval, "Require review from Code Owners" on
-  (`.github/CODEOWNERS` covers the workflows, the rules in `tests/`, the pins, the scripts and the images), the
-  `lint`, `build (amd64)`, `build (arm64)` and `gitleaks` checks must pass, and force pushes and deletion are off.
+- `main` is protected by two rulesets, so the Owner, the only code owner, can merge their own pull requests without
+  skipping a check:
+  1. **Checks** (target `main`, bypass list empty): require a pull request; require the status checks `lint`,
+     `build (amd64)`, `build (arm64)` and `gitleaks` to pass; block force pushes and deletion. No one bypasses it.
+  2. **Review** (target `main`): require one approval and review from Code Owners (`.github/CODEOWNERS` covers the
+     workflows, the rules in `tests/`, the pins, the scripts and the images); bypass list: the Owner (repository
+     admin role), mode "for pull requests only", so a bypass skips only the review, on a pull request, and never the
+     checks of ruleset 1.
 - Actions: "Require approval for all outside collaborators" for workflows from forks; "Allow GitHub Actions to create
   and approve pull requests" on (create only, for the weekly base bump).
 - Packages: after the first publish, set each of the three packages to public (Package settings, Change visibility);

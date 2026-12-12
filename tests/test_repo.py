@@ -113,6 +113,9 @@ class Workflows(unittest.TestCase):
         for check in ("`lint`", "`build (amd64)`", "`build (arm64)`", "`gitleaks`"):
             self.assertIn(check, readme)
 
+    def test_build_runs_of_different_events_never_replace_each_other(self):
+        self.assertIn("group: build-${{ github.event_name }}-${{ github.ref }}", read(ROOT / ".github/workflows/build.yml"))
+
     def test_scans_cancel_superseded_pull_request_runs(self):
         for name in ("build.yml", "secrets-scan.yml"):
             self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
@@ -162,11 +165,20 @@ class Containerfiles(unittest.TestCase):
 
     def test_archives_unpack_without_their_owners_or_modes(self):
         for p in CONTAINERFILES:
-            for line in re.findall(r"\btar (?!--no-same-owner --no-same-permissions )(-[^\n]*)", read(p)):
-                self.fail(f"{p.parent.name}: bare tar {line}")
+            for args in re.findall(r"\btar\b([^\n]*)", read(p)):
+                extracts = re.search(r"(?:^|\s)(?:-?[A-Za-z]*x[A-Za-z]*|--extract|--get)(?:\s|$)", args)
+                if extracts and not ("--no-same-owner" in args and "--no-same-permissions" in args):
+                    self.fail(f"{p.parent.name}: tar extracts with the archive's owners or modes: tar{args}")
         toolchain = read(ROOT / "images/raid-toolchain/Containerfile")
         self.assertIn('untar() { tar --no-same-owner --no-same-permissions "$@"; }', toolchain)
         self.assertIn("tar --no-same-owner --no-same-permissions -xJf", read(ROOT / "images/raid-ci/Containerfile"))
+
+    def test_the_tar_rule_catches_every_extract_spelling(self):
+        pattern = r"(?:^|\s)(?:-?[A-Za-z]*x[A-Za-z]*|--extract|--get)(?:\s|$)"
+        for args in (" -xzf a.tgz", " xzf a.tgz", " xJf a", " --extract -f a", " -C d -xf a", " zxvf a"):
+            self.assertRegex(args, pattern, args)
+        for args in (" -czf a.tgz d", " --no-same-owner --no-same-permissions \"$@\"; }", " -tf a"):
+            self.assertNotRegex(args, pattern, args)
 
     def test_build_files_are_bind_mounted_never_copied(self):
         for name in ("raid-toolchain", "raid-ci"):
@@ -228,7 +240,8 @@ class Settings(unittest.TestCase):
             self.assertRegex(rule, r"^(Read|Edit|Write)\(//", rule)
         self.assertIn("Read(//run/secrets/**)", perms["deny"])
         for path in ("//home/raid/.vscode-server/data/Machine/settings.json", "//home/raid/.git-credentials",
-                     "//home/raid/.ssh/**"):
+                     "//home/raid/.ssh/**", "//home/raid/.claude/.credentials.json", "//home/raid/.config/gh/hosts.yml",
+                     "//run/secrets/**"):
             for tool in ("Edit", "Write"):
                 self.assertIn(f"{tool}({path})", perms["deny"])
         for path in ("//home/raid/.git-credentials", "//home/raid/.ssh/**"):
@@ -248,7 +261,13 @@ class Settings(unittest.TestCase):
         text = read(ROOT / "images/raid-control/Containerfile")
         self.assertIn("--chown=0:0 --chmod=0444 images/raid-control/managed-settings.json "
                       "/etc/claude-code/managed-settings.json", text)
-        self.assertIn("/home/raid/.vscode-server/data/Machine/settings.json", text)
+        # The machine settings and their folder are root-owned in the image (Podman's copy-up keeps owner and mode);
+        # data/ is root:raid with the sticky bit, so raid cannot rename Machine/ away.
+        self.assertIn("COPY --chown=0:0 --chmod=0444 images/raid-control/vscode-machine-settings.json "
+                      "/home/raid/.vscode-server/data/Machine/settings.json", text)
+        self.assertIn("chown 0:0 /home/raid/.vscode-server/data/Machine", text)
+        self.assertIn("chmod 1775 /home/raid/.vscode-server/data", text)
+        self.assertNotIn("chown -R 1000:1000 /home/raid/.vscode-server", text)
 
 
 class Scripts(unittest.TestCase):
