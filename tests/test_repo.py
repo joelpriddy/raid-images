@@ -212,6 +212,20 @@ class Containerfiles(unittest.TestCase):
             self.assertIn('[ -e "/var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_${APT_SNAPSHOT}_dists_${f##*_dists_}" ]',
                           text, name)
 
+    def test_hadolint_pragmas_sit_directly_above_their_run(self):
+        # hadolint reads an ignore pragma only on the line right above the instruction: a comment between them
+        # detaches it (8f873f0 put one there and lint failed on DL3008).
+        for p in CONTAINERFILES:
+            lines = read(p).splitlines()
+            for i, line in enumerate(lines):
+                if line.startswith("# hadolint ignore="):
+                    self.assertRegex(lines[i + 1], r"^(RUN|FROM|COPY|ADD|USER|WORKDIR|ENV|ARG|LABEL|SHELL) ",
+                                     f"{p.parent.name}:{i + 1}: the pragma is not directly above an instruction")
+            for i, line in enumerate(lines):
+                if re.match(r"RUN .*apt-get (update|install)", line):
+                    self.assertTrue(lines[i - 1].startswith("# hadolint ignore=") and "DL3008" in lines[i - 1],
+                                    f"{p.parent.name}:{i + 1}: an apt RUN without its DL3008 pragma")
+
     def test_the_toolchain_user_is_uid_1000_named_raid(self):
         text = read(ROOT / "images/raid-toolchain/Containerfile")
         self.assertIn("userdel --remove ubuntu", text)

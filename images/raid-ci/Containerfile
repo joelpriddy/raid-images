@@ -12,9 +12,10 @@ ARG APT_SNAPSHOT=20261211T000000Z
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 USER root
 
-# hadolint ignore=DL3008,DL3009
 # Every apt source must have its snapshot counterpart (raid-toolchain's 50raid-snapshot maps ports.ubuntu.com for
 # arm64); apt fetches the live lists too, but shadowed, so they are never install candidates.
+# DL3008: versions are pinned by the snapshot (APT_SNAPSHOT), not per package. DL3009: the lists are removed at the end.
+# hadolint ignore=DL3008,DL3009
 RUN apt-get update --snapshot "${APT_SNAPSHOT}" \
  && for f in /var/lib/apt/lists/*_InRelease; do \
       case "$f" in */snapshot.ubuntu.com_ubuntu_"${APT_SNAPSHOT}"_dists_*) continue ;; esac; \
