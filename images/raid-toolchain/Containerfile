@@ -25,13 +25,25 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # ca-certificates (and openssl and libssl3t64, which it pulls in) come from the live archive first only because the
 # snapshot service is HTTPS. All three are then named in the snapshot install with --allow-downgrades, so they end at
 # the snapshot's version like everything else; the check after it fails the build if any installed package still has a
-# version the snapshot does not hold. That check uses `apt list` (DL3027) because only it marks an installed version
+# version the snapshot does not hold. apt finds the snapshot server for a source by its host when no Release file is
+# cached (the lists are emptied first): it knows archive.ubuntu.com and security.ubuntu.com, but not ports.ubuntu.com
+# (arm64), and silently uses the live archive for a source it cannot map. snapshot.ubuntu.com/ubuntu also serves the
+# ports architectures, so 50raid-snapshot maps ports.ubuntu.com to it (the file stays, for raid-ci's apt step). apt
+# still fetches the live lists of a source it maps (they are shadowed, never install candidates), so the check after
+# the update fails the build unless every live InRelease has its snapshot counterpart. The final check uses `apt list` (DL3027) because only it marks an installed version
 # that no configured source holds ([installed,local]); apt-get and apt-cache have no such listing.
 # hadolint ignore=DL3008,DL3009,DL3027
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/* \
+ && echo 'Acquire::Snapshots::URI::Host::ports.ubuntu.com "https://snapshot.ubuntu.com/ubuntu/@SNAPSHOTID@/";' \
+      > /etc/apt/apt.conf.d/50raid-snapshot \
  && apt-get update --snapshot "${APT_SNAPSHOT}" \
+ && for f in /var/lib/apt/lists/*_InRelease; do \
+      case "$f" in */snapshot.ubuntu.com_ubuntu_"${APT_SNAPSHOT}"_dists_*) continue ;; esac; \
+      [ -e "/var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_${APT_SNAPSHOT}_dists_${f##*_dists_}" ] \
+        || { echo "apt source ${f##*/} has no snapshot ${APT_SNAPSHOT} counterpart"; exit 1; }; \
+    done \
  && apt-get install -y --no-install-recommends --allow-downgrades --snapshot "${APT_SNAPSHOT}" \
       ca-certificates openssl libssl3t64 \
       curl git less libicu74 openssh-client python3.12 python3.12-venv python3-pip-whl tzdata xz-utils \

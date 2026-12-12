@@ -200,6 +200,18 @@ class Containerfiles(unittest.TestCase):
         self.assertIn("ca-certificates openssl libssl3t64", text)
         self.assertIn("grep -F '[installed,local]'", text)
 
+    def test_every_apt_source_comes_from_the_snapshot(self):
+        mapping = ("Acquire::Snapshots::URI::Host::ports.ubuntu.com "
+                   '"https://snapshot.ubuntu.com/ubuntu/@SNAPSHOTID@/";')
+        self.assertIn(mapping, read(ROOT / "images/raid-toolchain/Containerfile"))
+        for name in ("raid-toolchain", "raid-ci"):
+            text = re.sub(r"\\\n\s*", " ", read(ROOT / "images" / name / "Containerfile"))
+            # the lists check comes right after each snapshot update, before any install
+            self.assertRegex(text, r'apt-get update --snapshot "\$\{APT_SNAPSHOT\}"  && for f in /var/lib/apt/lists/\*_InRelease;',
+                             name)
+            self.assertIn('[ -e "/var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_${APT_SNAPSHOT}_dists_${f##*_dists_}" ]',
+                          text, name)
+
     def test_the_toolchain_user_is_uid_1000_named_raid(self):
         text = read(ROOT / "images/raid-toolchain/Containerfile")
         self.assertIn("userdel --remove ubuntu", text)

@@ -13,7 +13,14 @@ SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 USER root
 
 # hadolint ignore=DL3008,DL3009
+# Every apt source must have its snapshot counterpart (raid-toolchain's 50raid-snapshot maps ports.ubuntu.com for
+# arm64); apt fetches the live lists too, but shadowed, so they are never install candidates.
 RUN apt-get update --snapshot "${APT_SNAPSHOT}" \
+ && for f in /var/lib/apt/lists/*_InRelease; do \
+      case "$f" in */snapshot.ubuntu.com_ubuntu_"${APT_SNAPSHOT}"_dists_*) continue ;; esac; \
+      [ -e "/var/lib/apt/lists/snapshot.ubuntu.com_ubuntu_${APT_SNAPSHOT}_dists_${f##*_dists_}" ] \
+        || { echo "apt source ${f##*/} has no snapshot ${APT_SNAPSHOT} counterpart"; exit 1; }; \
+    done \
  && apt-get install -y --no-install-recommends --snapshot "${APT_SNAPSHOT}" jq unzip zip file \
  && rm -rf /var/lib/apt/lists/*
 

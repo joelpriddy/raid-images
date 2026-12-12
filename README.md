@@ -16,8 +16,10 @@ Every image is built for `linux/amd64` and `linux/arm64` and published as one mu
 
 - **Pinned inputs.** The Ubuntu base is pinned by index digest. Every apt package comes from one dated Ubuntu
   snapshot (`APT_SNAPSHOT`, snapshot.ubuntu.com), so each package version, dependencies included, is fixed; the
-  toolchain build fails if any installed package has a version the snapshot does not hold (ca-certificates, openssl
-  and libssl3t64 come from the live archive first, for HTTPS, and are reinstalled at the snapshot version). Every
+  toolchain build fails if any installed package has a version the snapshot does not hold, or if any apt source has
+  no snapshot counterpart (`ports.ubuntu.com`, the arm64 archive, is mapped to `snapshot.ubuntu.com/ubuntu`, which
+  serves every architecture, in `/etc/apt/apt.conf.d/50raid-snapshot`). ca-certificates, openssl and libssl3t64
+  come from the live archive first, for HTTPS, and are reinstalled at the snapshot version. Every
   other download (PowerShell, uv, gh, ShellCheck, and the workflow tools) is a GitHub release asset checked against
   its SHA-256 in `pins/tools.txt` by `scripts/fetch-tool.sh`, bind-mounted into the build step (never copied into a
   layer) and unpacked without the archive's owners or modes. `.containerignore` admits only the files the builds read.
