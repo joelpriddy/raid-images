@@ -1,6 +1,8 @@
 # raid-ci: the CI worker image (Planning/Containerized-Harness-Plan.md AD3, AD11 in the RAID workspace): raid-toolchain
 # plus test-only tools, each checked against pins/tools.txt. No Claude Code. The workflow passes TOOLCHAIN_REF, the
 # raid-toolchain image it built in the same run for the same platform; it is never pulled by tag.
+# Runtime note: run read-only (R5), HOME (/home/raid) is not writable unless the C4a profile mounts a volume or tmpfs
+# there; tools that write caches under HOME need that mount.
 ARG TOOLCHAIN_REF
 # hadolint ignore=DL3006
 FROM ${TOOLCHAIN_REF}
@@ -15,13 +17,13 @@ RUN apt-get update --snapshot "${APT_SNAPSHOT}" \
  && apt-get install -y --no-install-recommends --snapshot "${APT_SNAPSHOT}" jq unzip zip file \
  && rm -rf /var/lib/apt/lists/*
 
-COPY pins/tools.txt /opt/raid-build/pins/tools.txt
-COPY scripts/fetch-tool.sh /opt/raid-build/fetch-tool.sh
-RUN tmp=$(mktemp -d) \
- && sh /opt/raid-build/fetch-tool.sh shellcheck "${TARGETARCH}" "$tmp/shellcheck.tar.xz" /opt/raid-build/pins/tools.txt \
- && tar -xJf "$tmp/shellcheck.tar.xz" -C "$tmp" \
+RUN --mount=type=bind,source=pins/tools.txt,target=/tmp/raid-build/tools.txt \
+    --mount=type=bind,source=scripts/fetch-tool.sh,target=/tmp/raid-build/fetch-tool.sh \
+    tmp=$(mktemp -d) \
+ && sh /tmp/raid-build/fetch-tool.sh shellcheck "${TARGETARCH}" "$tmp/shellcheck.tar.xz" /tmp/raid-build/tools.txt \
+ && tar --no-same-owner --no-same-permissions -xJf "$tmp/shellcheck.tar.xz" -C "$tmp" \
  && install -m 0755 "$tmp"/shellcheck-*/shellcheck /usr/local/bin/shellcheck \
- && rm -rf "$tmp" /opt/raid-build \
+ && rm -rf "$tmp" \
  && shellcheck --version \
  && find / -xdev -perm /6000 -type f -exec chmod ug-s {} +
 

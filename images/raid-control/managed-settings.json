@@ -15,7 +15,15 @@
       "Read(//home/raid/.claude/.credentials.json)",
       "Edit(//home/raid/.claude/.credentials.json)",
       "Read(//home/raid/.config/gh/hosts.yml)",
-      "Edit(//home/raid/.config/gh/hosts.yml)"
+      "Edit(//home/raid/.config/gh/hosts.yml)",
+      "Read(//home/raid/.git-credentials)",
+      "Edit(//home/raid/.git-credentials)",
+      "Write(//home/raid/.git-credentials)",
+      "Read(//home/raid/.ssh/**)",
+      "Edit(//home/raid/.ssh/**)",
+      "Write(//home/raid/.ssh/**)",
+      "Edit(//home/raid/.vscode-server/data/Machine/settings.json)",
+      "Write(//home/raid/.vscode-server/data/Machine/settings.json)"
     ]
   },
   "env": {
